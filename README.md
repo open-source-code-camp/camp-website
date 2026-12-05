@@ -207,5 +207,11 @@ advanced analytics, notifications, and quality-weighted/prize scoring are future
 Owners and maintainers continue reviewing and merging on GitHub. Legacy email/password
 accounts, Microsoft Learn completion, and last year's progress are not migrated.
 
-Original camp art is implemented in `src/components/World.tsx`. Fonts are self-hosted
-through the Pixelify Sans package. The repository's existing GPL-3.0 license is retained.
+Voxel project previews are implemented in `src/components/World.tsx`, and the original
+SVG inventory sprites live in `src/components/PixelItem.tsx`. The landing-page campsite
+illustration in `public/art/campground.png` comes from the user-supplied Stitch reference
+archive; its HTML, external scripts, sample people, and fictional statistics are not used.
+The starter inventory supports pointer selection, arrow keys, Home/End, and keys 1–7
+while focused; each equipped tool links to a relevant camp destination. Featured projects
+can be filtered by domain directly on the homepage. This presentation does not award
+contribution credit. Fonts are self-hosted through the Pixelify Sans package. The repository's existing GPL-3.0 license is retained.

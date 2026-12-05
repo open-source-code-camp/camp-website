@@ -1,39 +1,30 @@
 import { Link } from 'react-router-dom';
-import {
-  Code2,
-  ExternalLink,
-  Gamepad2,
-  GitFork,
-  Github,
-  LoaderCircle,
-  Pickaxe,
-  Sparkles,
-  X,
-} from 'lucide-react';
+import { ExternalLink, GitFork, Github, LoaderCircle, Pickaxe, X } from 'lucide-react';
 import { type ReactNode, useEffect, useRef } from 'react';
 import type { DomainId, Project } from '../types';
 import { useCamp } from '../context/CampContext';
 import { World } from './World';
 import { statusLabel } from '../lib/rules';
+import { PixelItem } from './PixelItem';
 
 export function CampMark({ small = false }: { small?: boolean }) {
   return (
     <span className={`camp-mark ${small ? 'small' : ''}`} aria-hidden='true'>
       <svg viewBox='0 0 40 40'>
-        <path d='m5 12 15-8 15 8-15 8Z' fill='#b4cd91' />
-        <path d='M5 12v16l15 9V20Z' fill='#b57c62' />
-        <path d='m20 20 15-8v16l-15 9Z' fill='#775b49' />
-        <path d='m14 8 6-3 6 3-6 4Z' fill='#dce8b9' />
+        <path d='m5 12 15-8 15 8-15 8Z' fill='#95e29d' />
+        <path d='M5 12v16l15 9V20Z' fill='#c38956' />
+        <path d='m20 20 15-8v16l-15 9Z' fill='#815632' />
+        <path d='m14 8 6-3 6 3-6 4Z' fill='#d4f0a4' />
       </svg>
     </span>
   );
 }
 export const DomainIcon = ({ id, size = 20 }: { id: DomainId; size?: number }) =>
   id === 'web-dev'
-    ? <Code2 size={size} />
+    ? <PixelItem name='table' size={size} />
     : id === 'game-dev'
-    ? <Gamepad2 size={size} />
-    : <Sparkles size={size} />;
+    ? <PixelItem name='sword' size={size} />
+    : <PixelItem name='potion' size={size} />;
 export function Eyebrow({ children }: { children: ReactNode }) {
   return (
     <p className='eyebrow'>
@@ -101,6 +92,16 @@ export function ProjectCard({ project }: { project: Project }) {
         aria-label={`Explore ${project.title}`}
       >
         <World biome={project.domain_id} compact />
+        <span className='project-token' aria-hidden='true'>
+          <PixelItem
+            name={project.domain_id === 'web-dev'
+              ? 'table'
+              : project.domain_id === 'game-dev'
+              ? 'sword'
+              : 'potion'}
+            size={34}
+          />
+        </span>
         <span className='cover-label'>
           <DomainIcon id={project.domain_id} size={14} />
           {domain?.name}

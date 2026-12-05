@@ -1,3 +1,4 @@
+import { PixelItem } from '../components/PixelItem';
 import { Link, useParams } from 'react-router-dom';
 import { Award, Blocks, Clock, Compass, GitPullRequest, Trophy } from 'lucide-react';
 import { useCamp } from '../context/CampContext';
@@ -84,7 +85,9 @@ export function Leaderboard() {
                     <td>
                       <div className='mini-badges'>
                         {badgesFor(row).filter((b) => b.earned).map((b) => (
-                          <span title={b.name} aria-label={b.name} key={b.name}>{b.icon}</span>
+                          <span title={b.name} aria-label={b.name} key={b.name}>
+                            <PixelItem name={b.icon} size={22} />
+                          </span>
                         ))}
                       </div>
                     </td>
@@ -172,7 +175,9 @@ export function Contributor() {
       <div className='badges-grid'>
         {badgesFor(summary).map((b) => (
           <div className={`badge-card ${b.earned ? 'earned' : ''}`} key={b.name}>
-            <span>{b.icon}</span>
+            <span>
+              <PixelItem name={b.icon} size={32} />
+            </span>
             <h3>{b.name}</h3>
             <p>{b.description}</p>
             <small>{b.earned ? 'Unlocked' : 'Keep building'}</small>

@@ -30,6 +30,49 @@ describe('camp preview workflows', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
     expect(screen.getAllByRole('article')).toHaveLength(6);
   });
+  it('equips starter tools with pointer and keyboard navigation and exposes the related destination', () => {
+    render(<App />);
+    const inventory = screen.getByRole('toolbar', { name: 'Starter inventory' });
+    expect(within(inventory).getAllByRole('button')).toHaveLength(7);
+    expect(screen.getByRole('link', { name: 'Explore game projects' }).getAttribute('href')).toBe(
+      '/projects?domain=game-dev',
+    );
+    const book = within(inventory).getByRole('button', { name: 'Equip Enchanted book' });
+    fireEvent.click(book);
+    expect(book.getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('link', { name: 'Explore AI projects' }).getAttribute('href')).toBe(
+      '/projects?domain=ai-ml',
+    );
+    fireEvent.keyDown(book, { key: 'ArrowRight' });
+    const compass = within(inventory).getByRole('button', { name: 'Equip Explorer’s compass' });
+    expect(document.activeElement).toBe(compass);
+    expect(compass.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.keyDown(compass, { key: '7' });
+    expect(screen.getByRole('link', { name: 'Open your camp' }).getAttribute('href')).toBe(
+      '/dashboard',
+    );
+    fireEvent.keyDown(inventory, { key: 'ArrowRight' });
+    expect(
+      within(inventory).getByRole('button', { name: 'Equip Diamond sword' }).getAttribute(
+        'aria-pressed',
+      ),
+    ).toBe('true');
+  });
+  it('filters the featured quest board and keeps the full-directory link in the selected domain', () => {
+    render(<App />);
+    const filters = screen.getByRole('group', { name: 'Filter featured projects' });
+    expect(screen.getAllByRole('article')).toHaveLength(3);
+    fireEvent.click(within(filters).getByRole('button', { name: 'Game Development' }));
+    expect(screen.getAllByRole('article')).toHaveLength(2);
+    expect(screen.getByRole('heading', { name: 'Pixel Garden' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Tiny Arcade' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Leaf Lens' })).toBeNull();
+    expect(screen.getByRole('link', { name: 'View all projects' }).getAttribute('href')).toBe(
+      '/projects?domain=game-dev',
+    );
+    fireEvent.click(within(filters).getByRole('button', { name: 'All worlds' }));
+    expect(screen.getAllByRole('article')).toHaveLength(3);
+  });
   it('submits, requests changes, resubmits, approves, and publishes a proposal', async () => {
     window.history.replaceState({}, '', '/dashboard');
     render(<App />);

@@ -26,19 +26,19 @@ export const badgesFor = (summary?: ContributionSummary) => [
     name: 'First block',
     description: 'Your first verified merged pull request.',
     earned: (summary?.merged_prs ?? 0) >= 1,
-    icon: '🌱',
+    icon: 'grass' as const,
   },
   {
     name: 'Getting crafty',
     description: 'Five verified merged pull requests.',
     earned: (summary?.merged_prs ?? 0) >= 5,
-    icon: '⛏️',
+    icon: 'pickaxe' as const,
   },
   {
     name: 'World explorer',
     description: 'Contribute to three different projects.',
     earned: (summary?.projects_count ?? 0) >= 3,
-    icon: '🧭',
+    icon: 'compass' as const,
   },
 ];
 export const slotsUsed = (projects: Project[], domainId: string) =>

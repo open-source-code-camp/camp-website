@@ -8,33 +8,33 @@ export function World(
   const gradientId = `sky-${useId().replaceAll(':', '')}`;
   const palette = biome === 'ai-ml'
     ? {
-      top: '#6871a4',
-      left: '#424b73',
-      right: '#303858',
-      leaf: '#a594d9',
-      leafLeft: '#8174ab',
-      leafRight: '#635789',
+      top: '#7d82c4',
+      left: '#535b91',
+      right: '#3c436e',
+      leaf: '#b7a0ee',
+      leafLeft: '#9380bc',
+      leafRight: '#726099',
       trunk: '#5f5386',
       glow: '#c0a0f8',
     }
     : biome === 'game-dev'
     ? {
-      top: '#8d9f68',
+      top: '#98b967',
       left: '#657849',
       right: '#47583d',
-      leaf: '#c1c47e',
-      leafLeft: '#9ca764',
-      leafRight: '#7b8d54',
+      leaf: '#c8d880',
+      leafLeft: '#a1bc65',
+      leafRight: '#779349',
       trunk: '#73644a',
       glow: '#e9cc77',
     }
     : {
-      top: '#7d9968',
-      left: '#655d49',
-      right: '#484c3c',
-      leaf: '#a5b67b',
-      leafLeft: '#7b9864',
-      leafRight: '#59774e',
+      top: '#89b971',
+      left: '#786044',
+      right: '#544b36',
+      leaf: '#afd584',
+      leafLeft: '#7fa35d',
+      leafRight: '#597d45',
       trunk: '#806656',
       glow: '#e6b3a3',
     };
@@ -42,7 +42,7 @@ export function World(
     ? { top: '#c3aa72', left: '#96804e', right: '#705e3e' }
     : biome === 'ai-ml'
     ? { top: '#aea1d0', left: '#80749f', right: '#5e557b' }
-    : { top: '#c18b74', left: '#946550', right: '#734c41' };
+    : { top: '#dd9a72', left: '#ae7551', right: '#825439' };
   const project = (
     x: number,
     y: number,

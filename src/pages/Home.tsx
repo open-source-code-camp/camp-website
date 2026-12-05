@@ -1,19 +1,12 @@
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import {
-  Blocks,
-  BookOpen,
-  Check,
-  ChevronDown,
-  Compass,
-  Github,
-  GitPullRequest,
-  Pickaxe,
-  Sparkles,
-} from 'lucide-react';
+import { BookOpen, Check, ChevronDown, Github } from 'lucide-react';
 import { useCamp } from '../context/CampContext';
-import { Avatar, CampMark, DomainIcon, Eyebrow, Loading, ProjectCard } from '../components/UI';
-import { World } from '../components/World';
+import { Avatar, Eyebrow, Loading, ProjectCard } from '../components/UI';
+import { PixelItem, type PixelItemName } from '../components/PixelItem';
+import { StarterInventory } from '../components/StarterInventory';
 import { slotsUsed } from '../lib/rules';
+import type { DomainId } from '../types';
 
 const faqs = [
   [
@@ -39,75 +32,131 @@ const faqs = [
 ];
 export function Home() {
   const { data, preview, loading } = useCamp();
-  const approved = data.projects.filter((p) => p.status === 'approved');
-  const capacity = data.domains.reduce((sum, d) => sum + d.capacity, 0);
-  const mentors = data.profiles.filter((p) => data.mentors.some((m) => m.user_id === p.id));
+  const [filter, setFilter] = useState<DomainId | 'all'>('all');
+  const approved = data.projects.filter((project) => project.status === 'approved');
+  const board = approved.filter((project) => filter === 'all' || project.domain_id === filter);
+  const capacity = data.domains.reduce((sum, domain) => sum + domain.capacity, 0);
+  const mentors = data.profiles.filter((profile) =>
+    data.mentors.some((mentor) => mentor.user_id === profile.id)
+  );
+  const itemForDomain = (id: DomainId): PixelItemName =>
+    id === 'web-dev' ? 'table' : id === 'game-dev' ? 'sword' : 'potion';
   return (
     <>
-      <section className='hero'>
+      <section className='hero adventure-hero'>
         <div className='container hero-grid'>
           <div className='hero-copy'>
             <div className='edition-label'>
-              <span className='tiny-block' /> A NEW WORLD OF OPEN SOURCE{' '}
-              <span className='edition-year'>2026 EDITION</span>
+              <span className='tiny-block' />{' '}
+              OPEN SOURCE. OPEN WORLD.<span className='edition-year'>EDITION ’26</span>
             </div>
             <h1>
               Small blocks.<br />
-              <span>Big possibilities.</span>
+              <span>
+                <em>Big</em> possibilities.
+              </span>
             </h1>
             <p>
-              A camp for curious minds and open-source builders.<br className='desktop-break' />
-              {' '}
-              Find your people, build real projects, and make<br className='desktop-break' />{' '}
-              your first contribution count.
+              A little curiosity. A few good people. A whole world to build. Find your next
+              open-source project, craft something useful, and make your first contribution count.
             </p>
             <div className='hero-buttons'>
               <Link to='/projects' className='button primary'>
-                <Compass size={18} /> Explore projects
+                <PixelItem name='compass' size={23} />Explore projects
               </Link>
               <Link to='/dashboard' className='button secondary'>
-                <Pickaxe size={18} /> Start building
+                <PixelItem name='pickaxe' size={23} />Start building
               </Link>
             </div>
             <div className='hero-caption'>
               <span>
-                <Check size={14} /> Beginner friendly
+                <Check size={14} />Beginner friendly
               </span>
               <span>
-                <Check size={14} /> Built in the open
+                <Check size={14} />Free to join
               </span>
               <span>
-                <Check size={14} /> Free to join
+                <Github size={14} />Your code stays yours
+              </span>
+            </div>
+            <div
+              className='hero-telemetry'
+              aria-label={preview ? 'Illustrative camp activity' : 'Camp activity'}
+            >
+              <div>
+                <PixelItem name='grass' size={24} />
+                <strong>{approved.length}</strong>
+                <span>camp projects</span>
+              </div>
+              <div>
+                <PixelItem name='diamond' size={24} />
+                <strong>{data.contributions.length}</strong>
+                <span>merged pull requests</span>
+              </div>
+              <div>
+                <PixelItem name='torch' size={24} />
+                <strong>{Math.max(0, capacity - approved.length)}</strong>
+                <span>open project slots</span>
+              </div>
+            </div>
+            <p className='hero-data-note'>
+              {preview
+                ? 'Sample camp activity · Try the local preview to start building.'
+                : 'Verified GitHub activity · Updated periodically.'}
+            </p>
+            <div className='hero-side-note'>
+              <PixelItem name='apple' size={25} />
+              <span>
+                No giant leap required.<br />
+                <strong>Your first small contribution is enough.</strong>
               </span>
             </div>
           </div>
-          <div className='hero-scene'>
-            <div className='scene-coordinates'>
-              <span>THE CAMP</span>
-              <span>SPAWN POINT · 00, 00</span>
-            </div>
-            <World />
-            <div className='scene-caption'>
-              <CampMark small />
+          <div className='camp-window'>
+            <div className='camp-window-top'>
               <span>
-                YOUR NEXT ADVENTURE<br />
-                <strong>starts with one contribution.</strong>
+                <span className='window-status' /> THE OVERWORLD
               </span>
-              <span className='scene-spark'>✦</span>
+              <span>COMMUNITY SPAWN</span>
+              <span className='window-pixels' aria-hidden='true'>
+                <i />
+                <i />
+                <i />
+              </span>
             </div>
+            <div className='camp-artwork'>
+              <img
+                src='/art/campground.png'
+                width='1200'
+                height='900'
+                fetchPriority='high'
+                decoding='async'
+                alt='A block-built open-source campsite with green pine trees, a terracotta-roofed workshop, a glowing purple portal, a campfire, and a stream'
+              />
+              <span className='floating-loot loot-sword' aria-hidden='true'>
+                <PixelItem name='sword' size={74} />
+              </span>
+              <span className='floating-loot loot-diamond' aria-hidden='true'>
+                <PixelItem name='diamond' size={42} />
+              </span>
+              <span className='camp-art-badge'>
+                <PixelItem name='grass' size={19} />A world we build together
+              </span>
+            </div>
+            <StarterInventory />
           </div>
         </div>
         <div className='container hero-bottom'>
-          <span>THREE BIOMES. ONE COMMUNITY.</span>
+          <span>YOUR NEXT ADVENTURE STARTS RIGHT HERE.</span>
           <div>
             <span>
-              <b>03</b> domains to explore
+              <b>03</b> worlds to explore
             </span>
             <span>
               <b>{capacity}</b> project slots
             </span>
             <span>
-              <Github size={16} /> Your code stays yours
+              <PixelItem name='book' size={19} />All experience levels welcome
             </span>
           </div>
           <a href='#biomes' className='scroll-cue' aria-label='Explore the domains'>
@@ -115,124 +164,175 @@ export function Home() {
           </a>
         </div>
       </section>
+
       <section className='section container' id='biomes'>
         <div className='section-heading'>
           <div>
-            <Eyebrow>Choose your terrain</Eyebrow>
-            <h2>Find your kind of adventure.</h2>
+            <Eyebrow>Pick your next adventure</Eyebrow>
+            <h2>Three worlds. Your kind of quest.</h2>
           </div>
           <p>
-            Different paths. Shared curiosity.<br />Where will you leave your first block?
+            Bring your skills. Borrow a little courage.<br />There’s a place for you in every biome.
           </p>
         </div>
         <div className='biome-grid'>
-          {data.domains.map((domain, index) => (
-            <Link
-              key={domain.id}
-              to={`/projects?domain=${domain.id}`}
-              className={`biome-card ${domain.id}`}
-            >
-              <div className='biome-top'>
-                <span className='domain-icon'>
-                  <DomainIcon id={domain.id} size={23} />
+          {data.domains.map((domain, index) => {
+            const used = slotsUsed(data.projects, domain.id);
+            return (
+              <Link
+                key={domain.id}
+                to={`/projects?domain=${domain.id}`}
+                className={`biome-card ${domain.id}`}
+              >
+                <span className='biome-watermark' aria-hidden='true'>
+                  <PixelItem name={itemForDomain(domain.id)} size={124} />
                 </span>
-                <span className='biome-index'>BIOME 0{index + 1}</span>
-              </div>
-              <h3>{domain.biome}</h3>
-              <p className='biome-domain'>{domain.name}</p>
-              <p>{domain.description}</p>
-              <div className='biome-bottom'>
-                <span className='slot-indicator' />
-                {Math.max(0, domain.capacity - slotsUsed(data.projects, domain.id))} of{' '}
-                {domain.capacity}{' '}
-                project slots available<span className='pixel-chevron' aria-hidden='true'>›</span>
-              </div>
-            </Link>
-          ))}
+                <div className='biome-top'>
+                  <span className='domain-icon'>
+                    <PixelItem name={itemForDomain(domain.id)} size={39} />
+                  </span>
+                  <span className='biome-index'>WORLD 0{index + 1}</span>
+                </div>
+                <h3>{domain.biome}</h3>
+                <p className='biome-domain'>{domain.name}</p>
+                <p>{domain.description}</p>
+                <div className='biome-materials' aria-hidden='true'>
+                  {(domain.id === 'web-dev'
+                    ? ['table', 'pickaxe', 'grass']
+                    : domain.id === 'game-dev'
+                    ? ['sword', 'apple', 'compass']
+                    : ['potion', 'book', 'diamond']).map((item) => (
+                      <PixelItem key={item} name={item as PixelItemName} size={22} />
+                    ))}
+                </div>
+                <div className='biome-bottom'>
+                  <span className='slot-indicator' />
+                  {Math.max(0, domain.capacity - used)} of {domain.capacity}{' '}
+                  project slots available<span className='pixel-chevron' aria-hidden='true'>›</span>
+                </div>
+              </Link>
+            );
+          })}
         </div>
       </section>
-      <section className='section projects-section'>
+
+      <section className='section projects-section' id='quest-board'>
         <div className='container'>
           <div className='section-heading'>
             <div>
-              <Eyebrow>Good ideas need good company</Eyebrow>
-              <h2>A few worlds in the making.</h2>
+              <Eyebrow>The village quest board</Eyebrow>
+              <h2>Good projects need good company.</h2>
             </div>
-            <Link to='/projects' className='button secondary small-button'>View all projects</Link>
+            <Link
+              to={filter === 'all' ? '/projects' : `/projects?domain=${filter}`}
+              className='button secondary small-button'
+            >
+              View all projects
+            </Link>
+          </div>
+          <div className='board-toolbar'>
+            <div className='board-filters' role='group' aria-label='Filter featured projects'>
+              <button
+                className={filter === 'all' ? 'selected' : ''}
+                aria-pressed={filter === 'all'}
+                onClick={() => setFilter('all')}
+              >
+                <PixelItem name='compass' size={20} />All worlds
+              </button>
+              {data.domains.map((domain) => (
+                <button
+                  key={domain.id}
+                  className={filter === domain.id ? `selected ${domain.id}` : domain.id}
+                  aria-pressed={filter === domain.id}
+                  onClick={() => setFilter(domain.id)}
+                >
+                  <PixelItem name={itemForDomain(domain.id)} size={19} />
+                  {domain.name}
+                </button>
+              ))}
+            </div>
+            <span className='board-count' role='status'>
+              Showing {Math.min(3, board.length)} of {board.length}
+            </span>
           </div>
           {preview && (
             <p className='sample-note'>
-              An illustration of what your camp could build. These are sample projects.
+              Sample projects & activity. Your camp’s real projects will appear here after approval.
             </p>
           )}
-          {loading ? <Loading /> : approved.length
+          {loading ? <Loading /> : board.length
             ? (
               <div className='project-grid'>
-                {approved.slice(0, 3).map((project) => (
+                {board.slice(0, 3).map((project) => (
                   <ProjectCard key={project.id} project={project} />
                 ))}
               </div>
             )
             : (
               <div className='first-builder panel'>
-                <Blocks size={32} />
-                <h3>This world is waiting for its first builders.</h3>
-                <p>Bring your idea. Your project could be the first one here.</p>
+                <PixelItem name='grass' size={48} />
+                <h3>A fresh patch of world, ready for your idea.</h3>
+                <p>Be the first to bring a project to this corner of camp.</p>
                 <Link to='/dashboard' className='button primary'>Register a project</Link>
               </div>
             )}
         </div>
       </section>
-      <section className='section container'>
+
+      <section className='section container' id='how-it-works'>
         <div className='section-heading'>
           <div>
-            <Eyebrow>From curious to contributor</Eyebrow>
-            <h2>
-              You don’t need a big idea.<br />Just a starting block.
-            </h2>
+            <Eyebrow>From first block to first merge</Eyebrow>
+            <h2>Your adventure has a starting point.</h2>
           </div>
           <Link to='/guide' className='text-link'>
-            <BookOpen size={17} /> Read the Starter Quests
+            <BookOpen size={17} />Read the Starter Quests
           </Link>
         </div>
         <div className='journey-grid'>
           {[
-            [
-              Github,
-              'Find your spawn point',
-              'Sign in with GitHub. Explore the domains, find a project, or bring an idea of your own.',
-            ],
-            [
-              Pickaxe,
-              'Make something useful',
-              'Pick an issue, ask questions, and build alongside people who are learning with you.',
-            ],
-            [
-              GitPullRequest,
-              'Leave your mark',
-              'Open a pull request. Get feedback, land your first merge, and watch your contribution grow.',
-            ],
-          ].map(([Icon, title, text], index) => {
-            const StepIcon = Icon as typeof Github;
-            return (
-              <div className='journey-step' key={String(title)}>
-                <div className='journey-icon'>
-                  <StepIcon size={24} />
-                  <span>0{index + 1}</span>
-                </div>
-                <h3>{String(title)}</h3>
-                <p>{String(text)}</p>
+            {
+              item: 'compass',
+              title: 'Find your people',
+              text:
+                'Sign in with GitHub. Explore the worlds, choose a project, or bring an idea of your own.',
+            },
+            {
+              item: 'pickaxe',
+              title: 'Make something useful',
+              text:
+                'Pick an issue, ask questions, and build alongside people who are learning with you.',
+            },
+            {
+              item: 'diamond',
+              title: 'Leave a little impact',
+              text:
+                'Open a pull request, get thoughtful feedback, and watch your first merge become part of the world.',
+            },
+          ].map((step, index) => (
+            <div className='journey-step' key={step.title}>
+              <div className='journey-icon'>
+                <span className='journey-item'>
+                  <PixelItem name={step.item as PixelItemName} size={43} />
+                </span>
+                <span>0{index + 1}</span>
               </div>
-            );
-          })}
+              <h3>{step.title}</h3>
+              <p>{step.text}</p>
+            </div>
+          ))}
         </div>
       </section>
+
       {mentors.length > 0 && (
         <section className='container mentor-strip'>
+          <div className='mentor-emblem' aria-hidden='true'>
+            <PixelItem name='book' size={49} />
+          </div>
           <div>
-            <Eyebrow>A little guidance goes a long way</Eyebrow>
-            <h3>Build with people in your corner.</h3>
-            <p>Domain mentors review proposals and help projects find their footing.</p>
+            <Eyebrow>The mentor guild</Eyebrow>
+            <h3>A little guidance. A lot of possibility.</h3>
+            <p>Friendly domain mentors help good ideas find their footing.</p>
           </div>
           <div className='mentor-list'>
             {mentors.map((mentor) => (
@@ -247,13 +347,19 @@ export function Home() {
           </div>
         </section>
       )}
+
       <section className='section container faq-section' id='faq'>
         <div>
-          <Eyebrow>Before you dig in</Eyebrow>
+          <Eyebrow>Before you set off</Eyebrow>
           <h2>
-            A few things<br />you might wonder.
+            A few questions<br />for the road.
           </h2>
-          <p>There’s room for your questions, too.</p>
+          <p>No secret recipes needed. Just curiosity.</p>
+          <div className='faq-inventory' aria-hidden='true'>
+            <PixelItem name='book' size={50} />
+            <PixelItem name='apple' size={39} />
+            <PixelItem name='torch' size={42} />
+          </div>
         </div>
         <div className='faq-list'>
           {faqs.map(([question, answer]) => (
@@ -267,20 +373,26 @@ export function Home() {
           ))}
         </div>
       </section>
+
       <section className='container join-section'>
         <div className='join-pixel' aria-hidden='true'>
-          <Blocks size={62} />
+          <PixelItem name='sword' size={86} />
         </div>
-        <Eyebrow>The world won’t build itself</Eyebrow>
+        <Eyebrow>Your next quest is waiting</Eyebrow>
         <h2>
-          Got a little curiosity?<br />
-          <span>That’s all you need to start.</span>
+          Ready to place<br />
+          <span>your first block?</span>
         </h2>
         <p>Your next project. Your first pull request. Your kind of people.</p>
         <Link to='/dashboard' className='button primary'>
-          <Sparkles size={17} /> Find your place in camp
+          <PixelItem name='grass' size={24} />Find your place in camp
         </Link>
-        <span className='join-decoration' aria-hidden='true'>✦</span>
+        <span className='join-decoration' aria-hidden='true'>
+          <PixelItem name='chest' size={79} />
+        </span>
+        <div className='join-footnote'>
+          <Check size={13} />Free to join. Built in the open. Better together.
+        </div>
       </section>
     </>
   );

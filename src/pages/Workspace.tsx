@@ -1,3 +1,4 @@
+import { PixelItem } from '../components/PixelItem';
 import { type FormEvent, useState } from 'react';
 import { Link, NavLink } from 'react-router-dom';
 import {
@@ -413,7 +414,9 @@ export function Dashboard() {
           <h2>Your inventory</h2>
           {badgesFor(summary).map((b) => (
             <div className={`inventory-item ${b.earned ? 'earned' : ''}`} key={b.name}>
-              <span>{b.icon}</span>
+              <span>
+                <PixelItem name={b.icon} size={32} />
+              </span>
               <div>
                 <strong>{b.name}</strong>
                 <p>{b.description}</p>
