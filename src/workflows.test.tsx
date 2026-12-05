@@ -1,0 +1,146 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import App from './App';
+import { DEMO_KEY, initialDemo } from './lib/demo';
+
+beforeEach(() => {
+  localStorage.clear();
+  window.history.replaceState({}, '', '/');
+});
+describe('camp preview workflows', () => {
+  it('renders the camp landing page with a clear preview label and domain discovery', () => {
+    render(<App />);
+    expect(screen.getByRole('heading', { name: /Small blocks/ })).toBeTruthy();
+    expect(screen.getByText(/Local preview/)).toBeTruthy();
+    expect(screen.getByRole('link', { name: /Builder’s Village/ }).getAttribute('href')).toBe(
+      '/projects?domain=web-dev',
+    );
+    expect(screen.getByText('Do I need open-source experience?')).toBeTruthy();
+  });
+  it('filters the directory by domain and search, and clears empty results', async () => {
+    window.history.replaceState({}, '', '/projects');
+    render(<App />);
+    expect(screen.getAllByRole('article')).toHaveLength(6);
+    fireEvent.click(screen.getByRole('button', { name: 'AI & Machine Learning' }));
+    expect(screen.getAllByRole('article')).toHaveLength(2);
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search projects' }), {
+      target: { value: 'nothing-matches' },
+    });
+    expect(screen.getByText('No projects in this corner yet.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
+    expect(screen.getAllByRole('article')).toHaveLength(6);
+  });
+  it('submits, requests changes, resubmits, approves, and publishes a proposal', async () => {
+    window.history.replaceState({}, '', '/dashboard');
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: 'Explore preview workspace' }));
+    fireEvent.click(screen.getAllByRole('button', { name: 'Register a project' })[0]);
+    const dialog = screen.getByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText('Project name'), {
+      target: { value: 'Camp Tools' },
+    });
+    fireEvent.change(within(dialog).getByLabelText(/GitHub repository URL/), {
+      target: { value: 'https://github.com/you/camp-tools' },
+    });
+    fireEvent.change(within(dialog).getByLabelText(/What are you building/), {
+      target: {
+        value:
+          'A useful open source toolkit that helps new camp participants find welcoming projects and contribute with confidence.',
+      },
+    });
+    fireEvent.change(within(dialog).getByLabelText('Where can contributors help?'), {
+      target: { value: 'Accessibility, testing, and documentation' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Submit for mentor review' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(screen.getByText('Awaiting review')).toBeTruthy();
+    fireEvent.change(screen.getByRole('combobox', { name: 'View as' }), {
+      target: { value: 'mentor' },
+    });
+    fireEvent.click(screen.getByRole('link', { name: 'Mentor review' }));
+    fireEvent.change(screen.getByLabelText('Feedback for the project owner'), {
+      target: { value: 'Please clarify the first contribution tasks.' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Request changes' }));
+    await waitFor(() => expect(screen.getByText('All caught up. Nice building.')).toBeTruthy());
+    fireEvent.change(screen.getByRole('combobox', { name: 'View as' }), {
+      target: { value: 'participant' },
+    });
+    fireEvent.click(screen.getByRole('link', { name: 'Return to your hub' }));
+    expect(screen.getByText('Please clarify the first contribution tasks.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Revise and resubmit' }));
+    fireEvent.click(
+      within(screen.getByRole('dialog')).getByRole('button', { name: 'Resubmit for review' }),
+    );
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    fireEvent.change(screen.getByRole('combobox', { name: 'View as' }), {
+      target: { value: 'mentor' },
+    });
+    fireEvent.click(screen.getByRole('link', { name: 'Mentor review' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Approve project' }));
+    await waitFor(() => expect(screen.getByText('All caught up. Nice building.')).toBeTruthy());
+    fireEvent.click(screen.getByRole('link', { name: 'Projects' }));
+    expect(screen.getByRole('heading', { name: 'Camp Tools' })).toBeTruthy();
+    expect(
+      JSON.parse(localStorage.getItem(DEMO_KEY)!).projects.find((p: { title: string }) =>
+        p.title === 'Camp Tools'
+      ).status,
+    ).toBe('approved');
+  });
+  it('updates personal statistics after an explicitly simulated merge', async () => {
+    window.history.replaceState({}, '', '/dashboard');
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: 'Explore preview workspace' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Simulate a merged PR' }));
+    expect(screen.getByText('Preview contribution: improve the getting-started guide'))
+      .toBeTruthy();
+    expect(
+      JSON.parse(localStorage.getItem(DEMO_KEY)!).contributions.filter((
+        c: { author_login: string },
+      ) => c.author_login === 'you'),
+    ).toHaveLength(1);
+    fireEvent.click(screen.getByRole('link', { name: 'Public profile' }));
+    expect(screen.getByText('Unlocked')).toBeTruthy();
+  });
+  it('keeps starter quests optional and remembers the reading checklist', () => {
+    window.history.replaceState({}, '', '/guide');
+    render(<App />);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Mark as read' })[0]);
+    expect(screen.getByText('1 of 5 quests marked read')).toBeTruthy();
+    expect(JSON.parse(localStorage.getItem('oscc-starter-progress')!)).toEqual([0]);
+    expect(screen.getByRole('link', { name: 'Find your first project' })).toBeTruthy();
+  });
+  it('keeps unauthorized workspaces inaccessible to a participant', () => {
+    window.history.replaceState({}, '', '/admin');
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: 'Explore preview workspace' }));
+    expect(screen.getByText('Camp administrators only.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Save camp settings' })).toBeNull();
+  });
+  it('prevents preview approval when the last slot is already occupied', async () => {
+    const data = initialDemo();
+    data.domains.find((d) => d.id === 'web-dev')!.capacity = 2;
+    data.projects.push({
+      ...data.projects[1],
+      id: 'pending-preview',
+      owner_id: 'demo-self',
+      title: 'Waiting for a slot',
+      status: 'pending',
+      github_repo_id: 99999,
+      repo_owner: 'you',
+    });
+    localStorage.setItem(DEMO_KEY, JSON.stringify(data));
+    window.history.replaceState({}, '', '/review');
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: 'Explore preview workspace' }));
+    fireEvent.click(screen.getByRole('link', { name: 'My camp' }));
+    fireEvent.change(screen.getByRole('combobox', { name: 'View as' }), {
+      target: { value: 'mentor' },
+    });
+    fireEvent.click(screen.getByRole('link', { name: 'Mentor review' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Approve project' }));
+    await waitFor(() =>
+      expect(screen.getByRole('alert').textContent).toContain('This domain is full')
+    );
+  });
+});

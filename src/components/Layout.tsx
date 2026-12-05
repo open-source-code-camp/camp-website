@@ -1,0 +1,182 @@
+import { useState } from 'react';
+import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
+import { CheckCircle2, Github, LogOut, Menu, Pickaxe, RotateCcw, X } from 'lucide-react';
+import { useEffect } from 'react';
+import { useCamp } from '../context/CampContext';
+import { CampMark } from './UI';
+import type { Role } from '../types';
+
+export function Layout() {
+  const {
+    preview,
+    user,
+    role,
+    changePreviewRole,
+    resetPreview,
+    signOut,
+    error,
+    refresh,
+    toast,
+    notify,
+    data,
+  } = useCamp();
+  const [open, setOpen] = useState(false);
+  const location = useLocation();
+  useEffect(() => {
+    setOpen(false);
+    if (location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView();
+    else window.scrollTo(0, 0);
+  }, [location.pathname, location.hash]);
+  return (
+    <>
+      <header className='site-header'>
+        <div className='container header-inner'>
+          <Link to='/' className='brand' aria-label='Open Source Code Camp home'>
+            <CampMark />
+            <span>
+              OPEN SOURCE<span>
+                CODE CAMP<span className='brand-year'>’26</span>
+              </span>
+            </span>
+          </Link>
+          <nav className={open ? 'main-nav is-open' : 'main-nav'} aria-label='Main navigation'>
+            <NavLink to='/' end>Spawn point</NavLink>
+            <NavLink to='/projects'>Projects</NavLink>
+            <NavLink to='/guide'>Starter quests</NavLink>
+            <NavLink to='/leaderboard'>Leaderboard</NavLink>
+            {user && <NavLink to='/dashboard'>My camp</NavLink>}
+          </nav>
+          <div className='header-actions'>
+            {user
+              ? (
+                <>
+                  <Link className='header-user' to='/dashboard'>
+                    <span className='online-square' /> {user.username}
+                  </Link>
+                  <button
+                    className='icon-button'
+                    aria-label='Sign out'
+                    onClick={() => {
+                      void signOut().catch((caught) => notify(caught.message));
+                    }}
+                  >
+                    <LogOut size={17} />
+                  </button>
+                </>
+              )
+              : (
+                <Link
+                  to='/dashboard'
+                  className='button header-signin'
+                  aria-label={preview ? 'Enter the camp' : 'GitHub sign in'}
+                >
+                  <Github size={16} />
+                  <span>{preview ? 'Enter the camp' : 'GitHub sign in'}</span>
+                </Link>
+              )}
+            <button
+              className='icon-button mobile-toggle'
+              onClick={() => setOpen(!open)}
+              aria-label={open ? 'Close navigation' : 'Open navigation'}
+              aria-expanded={open}
+            >
+              {open ? <X /> : <Menu />}
+            </button>
+          </div>
+        </div>
+      </header>
+      {preview && (
+        <div className='preview-bar'>
+          <div className='container'>
+            <span>
+              <span className='preview-square' /> Local preview{' '}
+              <span className='preview-detail'>— sample projects & activity</span>
+            </span>
+            {user
+              ? (
+                <div className='preview-controls'>
+                  <label>
+                    View as{' '}
+                    <select
+                      value={role}
+                      onChange={(e) => changePreviewRole(e.target.value as Role)}
+                    >
+                      <option value='participant'>Participant</option>
+                      <option value='mentor'>Mentor</option>
+                      <option value='admin'>Administrator</option>
+                    </select>
+                  </label>
+                  <button
+                    onClick={resetPreview}
+                    title='Reset preview data'
+                    aria-label='Reset preview data'
+                  >
+                    <RotateCcw size={14} />
+                  </button>
+                </div>
+              )
+              : <Link to='/dashboard'>Try the workspace</Link>}
+          </div>
+        </div>
+      )}
+      {error && (
+        <div className='container'>
+          <div className='error-banner' role='alert'>
+            <span>{error}</span>
+            <button className='text-link' onClick={() => void refresh()}>Retry connection</button>
+          </div>
+        </div>
+      )}
+      <main id='main-content'>
+        <Outlet />
+      </main>
+      <footer className='site-footer'>
+        <div className='container footer-main'>
+          <div>
+            <Link to='/' className='brand'>
+              <CampMark small />
+              <span>
+                OPEN SOURCE<span>CODE CAMP</span>
+              </span>
+            </Link>
+            <p>
+              Good code. Great people.<br />A world we build together.
+            </p>
+          </div>
+          <div className='footer-links'>
+            <Link to='/projects'>Explore projects</Link>
+            <Link to='/guide'>Contribution guide</Link>
+            <Link to='/#faq'>Frequently asked questions</Link>
+            <Link to='/dashboard'>Join the camp</Link>
+          </div>
+          <div className='footer-note'>
+            <Pickaxe size={20} />
+            <p>
+              Small contributions.<br />
+              <strong>Lasting impact.</strong>
+            </p>
+          </div>
+        </div>
+        <div className='container footer-bottom'>
+          <span>© {new Date().getFullYear()} {data.settings.name}. Built in the open.</span>
+          <span>
+            Crafted with curiosity <span aria-hidden='true'>✦</span>
+          </span>
+        </div>
+      </footer>
+      {toast && (
+        <div className='toast' role='status'>
+          <CheckCircle2 size={18} />
+          {toast}
+          <button
+            className='icon-button'
+            aria-label='Dismiss notification'
+            onClick={() => notify('')}
+          >
+            <X size={16} />
+          </button>
+        </div>
+      )}
+    </>
+  );
+}

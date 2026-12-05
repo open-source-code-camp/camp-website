@@ -1,0 +1,5 @@
+project_id = "open-source-code-camp"
+
+[functions.camp-api]
+# The handler validates every bearer token with auth.getUser, including asymmetric JWTs.
+verify_jwt = false
