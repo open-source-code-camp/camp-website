@@ -246,14 +246,17 @@ invalidates caches after writes.
 | Camp settings and monitoring         | `get_admin_overview`    | Administrator; profile search, sync runs, paged audit |
 
 `POST /api/camp/write` in `server/write.mjs` handles `provision_slots`, `book_slot_pr`,
-`sync_slots`, `add_mentor_project`, `submit_project`,
+`sync_slots`, `sync_mentor_access`, `add_mentor_project`, `submit_project`,
 `review_project`, `update_project`, `set_capacity`, `assign_mentor`, and `update_settings`,
-invalidating cached reads upon success. `POST /api/webhooks/github` handles merged
-`slot-allocation` pull requests directly from GitHub, closing only competing
-`slot-allocation` PRs and granting GitHub `maintain` collaborator access. There are
-no privileged direct browser writes. Starter inventory interactions and optional
-reading progress stay browser-local. Repository metadata and complete-run writes
-are service-role-only RPCs used by the scheduled job.
+invalidating cached reads upon success. Assigning a mentor adds them to the domain's
+`<domain>-mentors` GitHub team (requiring **Organization → Members: Read and write** on
+`GITHUB_ORG_TOKEN`) and grants `push` (write) access to all slot repositories in that
+domain (falling back to direct repo collaborator invites if org team access is unavailable).
+`POST /api/webhooks/github` handles merged `slot-allocation` pull requests directly from
+GitHub, closing only competing `slot-allocation` PRs and granting GitHub `maintain`
+collaborator access. There are no privileged direct browser writes. Starter inventory
+interactions and optional reading progress stay browser-local. Repository metadata and
+complete-run writes are service-role-only RPCs used by the scheduled job.
 
 ## Verification
 

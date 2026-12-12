@@ -741,3 +741,103 @@ test('dashboard syncs pre-login merged PRs and open PRs on GitHub immediately', 
   assert.equal(body.open_slot_prs[0].is_slot_allocation, true);
 });
 
+test('assign_mentor adds mentor to GitHub org team, grants write access to slot repos, and falls back to direct collaborator if needed', async () => {
+  const teamCalls = [];
+  const collabCalls = [];
+  const accessUpdates = [];
+  let teamForbidden = false;
+
+  const fetchImpl = async (input, init = {}) => {
+    const url = String(input);
+    if (url.endsWith('/auth/v1/user')) {
+      return new Response(
+        JSON.stringify({ id: 'admin-1', identities: [{ provider: 'github', identity_data: { sub: '1' } }] }),
+        { status: 200 },
+      );
+    }
+    if (url.includes('/rest/v1/profiles?select=github_id')) {
+      return new Response(JSON.stringify([{ github_id: 1, username: 'admin' }]), { status: 200 });
+    }
+    if (url.includes('/rest/v1/profiles?select=username')) {
+      return new Response(JSON.stringify([{ username: 'mentor-new' }]), { status: 200 });
+    }
+    if (url.includes('/rest/v1/domain_slots?select=repo_owner,repo_name')) {
+      return new Response(
+        JSON.stringify([
+          { repo_owner: 'open-source-code-camp', repo_name: 'web-dev-slot-1' },
+          { repo_owner: 'open-source-code-camp', repo_name: 'web-dev-slot-2' },
+        ]),
+        { status: 200 },
+      );
+    }
+    if (
+      url.endsWith('/rest/v1/rpc/check_api_rate_limit') ||
+      url.endsWith('/rest/v1/rpc/assign_domain_mentor')
+    ) {
+      return new Response('null', { status: 200 });
+    }
+    if (url.endsWith('/rest/v1/rpc/update_mentor_github_access')) {
+      accessUpdates.push(JSON.parse(String(init.body)));
+      return new Response('null', { status: 200 });
+    }
+    if (url === 'https://api.github.com/orgs/open-source-code-camp/teams/web-dev-mentors') {
+      if (teamForbidden) return new Response(JSON.stringify({ message: 'Resource not accessible by personal access token' }), { status: 403 });
+      return new Response(JSON.stringify({ slug: 'web-dev-mentors' }), { status: 200 });
+    }
+    if (url === 'https://api.github.com/orgs/open-source-code-camp/teams/web-dev-mentors/memberships/mentor-new') {
+      teamCalls.push(url);
+      return new Response(JSON.stringify({ state: 'pending', role: 'member' }), { status: 200 });
+    }
+    if (url.startsWith('https://api.github.com/orgs/open-source-code-camp/teams/web-dev-mentors/repos/')) {
+      teamCalls.push(`${url}:${init.body}`);
+      return new Response(null, { status: 204 });
+    }
+    if (url.includes('/collaborators/mentor-new')) {
+      collabCalls.push(`${url}:${init.body}`);
+      return new Response('{}', { status: 201 });
+    }
+    return new Response('{}', { status: 500 });
+  };
+
+  const handler = createCampHandler({
+    env: {
+      SUPABASE_URL: 'https://example.supabase.co',
+      SUPABASE_ANON_KEY: 'anon-key',
+      SUPABASE_SERVICE_ROLE_KEY: 'service-role-key',
+      GITHUB_ORG_TOKEN: 'gh-org-token',
+    },
+    fetchImpl,
+  });
+
+  const targetUser = '22222222-2222-4222-8222-222222222222';
+  const res1 = await handler(
+    new Request('https://camp.example/api/camp/write', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'assign_mentor', user_id: targetUser, domain_id: 'web-dev', remove: false }),
+    }),
+  );
+  assert.equal(res1.status, 200);
+  const body1 = await res1.json();
+  assert.equal(body1.github_access.state, 'pending');
+  assert.equal(body1.github_access.team_slug, 'web-dev-mentors');
+  assert.equal(body1.github_access.repos_synced, 2);
+  assert.equal(teamCalls.filter((c) => c.includes('"permission":"push"')).length, 2);
+  assert.equal(accessUpdates[0].p_state, 'pending');
+
+  // Fallback when token lacks Org Members: Write
+  teamForbidden = true;
+  const res2 = await handler(
+    new Request('https://camp.example/api/camp/write', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'assign_mentor', user_id: targetUser, domain_id: 'web-dev', remove: false }),
+    }),
+  );
+  assert.equal(res2.status, 200);
+  const body2 = await res2.json();
+  assert.equal(body2.github_access.state, 'pending');
+  assert.equal(body2.github_access.repos_synced, 2);
+  assert.equal(collabCalls.filter((c) => c.includes('"permission":"push"')).length, 2);
+});
+

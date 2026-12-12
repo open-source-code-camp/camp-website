@@ -165,7 +165,7 @@ export async function invokeCampWrite(
   action: string,
   payload: object,
   accessToken?: string,
-): Promise<void> {
+): Promise<Record<string, unknown>> {
   if (!accessToken) throw new Error('Sign in to continue.');
   const base = resolveApiBase();
   const response = await fetch(`${base}/camp/write`, {
@@ -179,5 +179,6 @@ export async function invokeCampWrite(
   if (!response.ok) {
     throw await parseError(response, 'The camp could not save this change. Please retry.');
   }
+  return response.json().catch(() => ({}));
 }
 

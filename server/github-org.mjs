@@ -237,7 +237,53 @@ export async function mergePullRequest({
   return readJson(res);
 }
 
-export async function grantMaintainerAccess({
+export async function setRepoCollaborator({
+  owner,
+  repo,
+  username,
+  permission,
+  token,
+  fetchImpl = globalThis.fetch,
+  signal,
+}) {
+  if (!token || !username) {
+    return { ok: false, state: 'failed', status: 0, error: 'Missing token or username.' };
+  }
+  const res = await fetchImpl(
+    `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/collaborators/${encodeURIComponent(username)}`,
+    {
+      method: 'PUT',
+      headers: { ...ghHeaders(token), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ permission }),
+      signal: signal ?? AbortSignal.timeout(10_000),
+    },
+  );
+  if (!res.ok) {
+    const body = await readJson(res);
+    return {
+      ok: false,
+      state: 'failed',
+      status: res.status,
+      error: body?.message || `GitHub collaborator request failed (${res.status}).`,
+    };
+  }
+  return {
+    ok: true,
+    state: res.status === 204 ? 'active' : 'pending',
+    status: res.status,
+  };
+}
+
+export async function grantMaintainerAccess(opts) {
+  const result = await setRepoCollaborator({ ...opts, permission: 'maintain' });
+  return result.ok;
+}
+
+export async function grantRepoWriteCollaborator(opts) {
+  return setRepoCollaborator({ ...opts, permission: 'push' });
+}
+
+export async function removeRepoCollaborator({
   owner,
   repo,
   username,
@@ -249,9 +295,138 @@ export async function grantMaintainerAccess({
   const res = await fetchImpl(
     `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/collaborators/${encodeURIComponent(username)}`,
     {
+      method: 'DELETE',
+      headers: ghHeaders(token),
+      signal: signal ?? AbortSignal.timeout(10_000),
+    },
+  );
+  return res.ok || res.status === 404;
+}
+
+export function teamSlugForDomain(domainId) {
+  return `${domainId}-mentors`;
+}
+
+export async function ensureDomainMentorTeam({
+  org,
+  token,
+  domainId,
+  fetchImpl = globalThis.fetch,
+  signal,
+}) {
+  const slug = teamSlugForDomain(domainId);
+  if (!token || !org) {
+    return { ok: false, slug, status: 0, error: 'GITHUB_ORG_TOKEN is not configured.' };
+  }
+  const existing = await fetchImpl(
+    `https://api.github.com/orgs/${encodeURIComponent(org)}/teams/${encodeURIComponent(slug)}`,
+    { headers: ghHeaders(token), signal: signal ?? AbortSignal.timeout(10_000) },
+  );
+  if (existing.ok) return { ok: true, slug };
+  if (existing.status !== 404) {
+    const body = await readJson(existing);
+    return {
+      ok: false,
+      slug,
+      status: existing.status,
+      error: body?.message || `Could not inspect org team ${slug} (${existing.status}).`,
+    };
+  }
+  const created = await fetchImpl(`https://api.github.com/orgs/${encodeURIComponent(org)}/teams`, {
+    method: 'POST',
+    headers: { ...ghHeaders(token), 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: slug,
+      description: `Domain mentors for ${domainId} repositories with write access.`,
+      privacy: 'closed',
+    }),
+    signal: signal ?? AbortSignal.timeout(10_000),
+  });
+  if (created.ok) {
+    const team = await readJson(created);
+    return { ok: true, slug: team?.slug || slug };
+  }
+  const errBody = await readJson(created);
+  return {
+    ok: false,
+    slug,
+    status: created.status,
+    error: errBody?.message || `Could not create org team ${slug} (${created.status}).`,
+  };
+}
+
+export async function addUserToOrgTeam({
+  org,
+  teamSlug,
+  username,
+  token,
+  fetchImpl = globalThis.fetch,
+  signal,
+}) {
+  if (!token || !org || !teamSlug || !username) {
+    return { ok: false, state: 'failed', status: 0, error: 'Missing org team parameters.' };
+  }
+  const res = await fetchImpl(
+    `https://api.github.com/orgs/${encodeURIComponent(org)}/teams/${encodeURIComponent(teamSlug)}/memberships/${encodeURIComponent(username)}`,
+    {
       method: 'PUT',
       headers: { ...ghHeaders(token), 'Content-Type': 'application/json' },
-      body: JSON.stringify({ permission: 'maintain' }),
+      body: JSON.stringify({ role: 'member' }),
+      signal: signal ?? AbortSignal.timeout(10_000),
+    },
+  );
+  const body = await readJson(res);
+  if (!res.ok) {
+    return {
+      ok: false,
+      state: 'failed',
+      status: res.status,
+      error: body?.message || `Team membership failed (${res.status}).`,
+    };
+  }
+  return {
+    ok: true,
+    state: body?.state === 'active' ? 'active' : 'pending',
+    status: res.status,
+  };
+}
+
+export async function removeUserFromOrgTeam({
+  org,
+  teamSlug,
+  username,
+  token,
+  fetchImpl = globalThis.fetch,
+  signal,
+}) {
+  if (!token || !org || !teamSlug || !username) return false;
+  const res = await fetchImpl(
+    `https://api.github.com/orgs/${encodeURIComponent(org)}/teams/${encodeURIComponent(teamSlug)}/memberships/${encodeURIComponent(username)}`,
+    {
+      method: 'DELETE',
+      headers: ghHeaders(token),
+      signal: signal ?? AbortSignal.timeout(10_000),
+    },
+  );
+  return res.ok || res.status === 404;
+}
+
+export async function grantTeamRepoWriteAccess({
+  org,
+  teamSlug,
+  owner,
+  repo,
+  token,
+  fetchImpl = globalThis.fetch,
+  signal,
+}) {
+  if (!token || !org || !teamSlug) return false;
+  const res = await fetchImpl(
+    `https://api.github.com/orgs/${encodeURIComponent(org)}/teams/${encodeURIComponent(teamSlug)}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`,
+    {
+      method: 'PUT',
+      headers: { ...ghHeaders(token), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ permission: 'push' }),
       signal: signal ?? AbortSignal.timeout(10_000),
     },
   );

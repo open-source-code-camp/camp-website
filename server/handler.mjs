@@ -416,7 +416,7 @@ export function createCampHandler({
           fetchRest(config, `user_roles?select=user_id,role&user_id=eq.${actor}`, accessToken, signal),
           fetchRest(
             config,
-            `domain_mentors?select=user_id,domain_id&user_id=eq.${actor}`,
+            `domain_mentors?select=*&user_id=eq.${actor}`,
             accessToken,
             signal,
           ),

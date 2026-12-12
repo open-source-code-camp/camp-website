@@ -73,7 +73,12 @@ interface CampContextValue {
   review: (id: string, decision: ReviewDecision, feedback: string) => Promise<void>;
   updateProject: (id: string, description: string, deployment_url: string) => Promise<void>;
   setCapacity: (domain: DomainId, capacity: number) => Promise<void>;
-  assignMentor: (userId: string, domain: DomainId, remove?: boolean) => Promise<void>;
+  assignMentor: (
+    userId: string,
+    domain: DomainId,
+    remove?: boolean,
+  ) => Promise<Record<string, unknown> | void>;
+  syncMentorAccess: (userId?: string, domain?: DomainId) => Promise<void>;
   updateSettings: (settings: Partial<CampSettings>) => Promise<void>;
 }
 const Context = createContext<CampContextValue | null>(null);
@@ -190,9 +195,10 @@ export function CampProvider({ children }: { children: ReactNode }) {
   };
   const api = async (action: string, payload: object) => {
     if (!isLive) throw new Error('Live service is not configured.');
-    await invokeCampWrite(action, payload, session?.access_token);
+    const result = await invokeCampWrite(action, payload, session?.access_token);
     invalidateCampCache('all');
     await refresh();
+    return result;
   };
   const requireUser = () => {
     if (!user) throw new Error('Sign in to continue.');
@@ -487,20 +493,34 @@ export function CampProvider({ children }: { children: ReactNode }) {
   const assignMentor = async (user_id: string, domain_id: DomainId, remove = false) => {
     requireAdmin();
     if (isLive) {
-      await api('assign_mentor', { user_id, domain_id, remove });
-      return;
+      return await api('assign_mentor', { user_id, domain_id, remove });
     }
     const next = structuredClone(data);
     next.mentors = next.mentors.filter((m) =>
       !(m.user_id === user_id && m.domain_id === domain_id)
     );
     if (!remove) {
-      next.mentors.push({ user_id, domain_id });
+      next.mentors.push({
+        user_id,
+        domain_id,
+        github_team_slug: `${domain_id}-mentors`,
+        github_access_state: 'active',
+        github_access_repos: (next.slots || []).filter((s) => s.domain_id === domain_id).length,
+      });
       if (!next.roles.some((r) => r.user_id === user_id && r.role === 'mentor')) {
         next.roles.push({ user_id, role: 'mentor' });
       }
     }
     savePreview(next);
+  };
+  const syncMentorAccess = async (user_id?: string, domain_id?: DomainId) => {
+    requireAdmin();
+    if (isLive) {
+      await api('sync_mentor_access', {
+        ...(user_id ? { user_id } : {}),
+        ...(domain_id ? { domain_id } : {}),
+      });
+    }
   };
   const updateSettings = async (settings: Partial<CampSettings>) => {
     requireAdmin();
@@ -590,6 +610,7 @@ export function CampProvider({ children }: { children: ReactNode }) {
         updateProject,
         setCapacity,
         assignMentor,
+        syncMentorAccess,
         updateSettings,
       }}
     >

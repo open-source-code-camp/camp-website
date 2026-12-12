@@ -1,13 +1,20 @@
 import {
+  addUserToOrgTeam,
   closeCompetingSlotPullRequests,
   createOrGetSlotRepo,
+  ensureDomainMentorTeam,
   getPullRequest,
   GitHubOrgError,
   grantMaintainerAccess,
+  grantRepoWriteCollaborator,
+  grantTeamRepoWriteAccess,
   hasSlotAllocationLabel,
   listSlotPullRequests,
   mergePullRequest,
   parseProposalFromPull,
+  removeRepoCollaborator,
+  removeUserFromOrgTeam,
+  teamSlugForDomain,
 } from './github-org.mjs';
 import { parseRepository, safeExternalUrl } from './validation.mjs';
 
@@ -292,6 +299,166 @@ export async function reconcileOpenSlots({
   return booked;
 }
 
+export async function syncMentorGitHubAccess({
+  config,
+  service,
+  userId,
+  domainId,
+  fetchImpl = globalThis.fetch,
+  signal,
+}) {
+  const [profiles, slots] = await Promise.all([
+    service.rest(`profiles?select=username&id=eq.${encodeURIComponent(userId)}&limit=1`).catch(() => []),
+    service.rest(
+      `domain_slots?select=repo_owner,repo_name&domain_id=eq.${encodeURIComponent(domainId)}`,
+    ).catch(() => []),
+  ]);
+  const username = Array.isArray(profiles) ? profiles[0]?.username || '' : profiles?.username || '';
+  const slotList = Array.isArray(slots) ? slots : [];
+  const teamSlug = teamSlugForDomain(domainId);
+
+  if (!config.githubOrgToken || !username) {
+    const error = !config.githubOrgToken
+      ? 'GITHUB_ORG_TOKEN is not configured on the server.'
+      : 'Mentor GitHub username not found.';
+    await service.rpc('update_mentor_github_access', {
+      p_user: userId,
+      p_domain: domainId,
+      p_team_slug: teamSlug,
+      p_state: 'not_synced',
+      p_repos: 0,
+      p_error: error,
+    }).catch(() => {});
+    return { user_id: userId, domain_id: domainId, username, team_slug: teamSlug, state: 'not_synced', repos_synced: 0, error };
+  }
+
+  let state = 'failed';
+  let reposSynced = 0;
+  let errorMsg = null;
+
+  const team = await ensureDomainMentorTeam({
+    org: config.githubOrg,
+    token: config.githubOrgToken,
+    domainId,
+    fetchImpl,
+    signal,
+  });
+
+  if (team.ok) {
+    const membership = await addUserToOrgTeam({
+      org: config.githubOrg,
+      teamSlug: team.slug,
+      username,
+      token: config.githubOrgToken,
+      fetchImpl,
+      signal,
+    });
+    if (membership.ok) {
+      state = membership.state;
+      for (const slot of slotList) {
+        const granted = await grantTeamRepoWriteAccess({
+          org: config.githubOrg,
+          teamSlug: team.slug,
+          owner: slot.repo_owner,
+          repo: slot.repo_name,
+          token: config.githubOrgToken,
+          fetchImpl,
+          signal,
+        }).catch(() => false);
+        if (granted) reposSynced++;
+      }
+    } else {
+      errorMsg = membership.error || 'Could not add mentor to GitHub org team.';
+    }
+  } else {
+    errorMsg = team.error || 'Could not access GitHub org team.';
+  }
+
+  // Fallback: if org team membership failed (e.g. token lacks Org Members: Write),
+  // grant direct write (push) collaborator access on each slot repository.
+  if (state === 'failed' && slotList.length > 0) {
+    let anyPending = false;
+    let directCount = 0;
+    for (const slot of slotList) {
+      const collab = await grantRepoWriteCollaborator({
+        owner: slot.repo_owner,
+        repo: slot.repo_name,
+        username,
+        token: config.githubOrgToken,
+        fetchImpl,
+        signal,
+      }).catch(() => ({ ok: false, state: 'failed' }));
+      if (collab.ok) {
+        directCount++;
+        if (collab.state === 'pending') anyPending = true;
+      }
+    }
+    if (directCount > 0) {
+      state = anyPending ? 'pending' : 'active';
+      reposSynced = directCount;
+      errorMsg = errorMsg
+        ? `${errorMsg} Granted direct repo write access (${directCount}/${slotList.length}); add Organization "Members: Read and write" to GITHUB_ORG_TOKEN for team sync.`
+        : null;
+    }
+  }
+
+  await service.rpc('update_mentor_github_access', {
+    p_user: userId,
+    p_domain: domainId,
+    p_team_slug: teamSlug,
+    p_state: state,
+    p_repos: reposSynced,
+    p_error: errorMsg,
+  }).catch(() => {});
+
+  return {
+    user_id: userId,
+    domain_id: domainId,
+    username,
+    team_slug: teamSlug,
+    state,
+    repos_synced: reposSynced,
+    error: errorMsg,
+  };
+}
+
+export async function removeMentorGitHubAccess({
+  config,
+  service,
+  userId,
+  domainId,
+  fetchImpl = globalThis.fetch,
+  signal,
+}) {
+  if (!config.githubOrgToken) return;
+  const [profiles, slots] = await Promise.all([
+    service.rest(`profiles?select=username&id=eq.${encodeURIComponent(userId)}&limit=1`).catch(() => []),
+    service.rest(
+      `domain_slots?select=repo_owner,repo_name&domain_id=eq.${encodeURIComponent(domainId)}`,
+    ).catch(() => []),
+  ]);
+  const username = Array.isArray(profiles) ? profiles[0]?.username || '' : profiles?.username || '';
+  if (!username) return;
+  await removeUserFromOrgTeam({
+    org: config.githubOrg,
+    teamSlug: teamSlugForDomain(domainId),
+    username,
+    token: config.githubOrgToken,
+    fetchImpl,
+    signal,
+  }).catch(() => {});
+  for (const slot of Array.isArray(slots) ? slots : []) {
+    await removeRepoCollaborator({
+      owner: slot.repo_owner,
+      repo: slot.repo_name,
+      username,
+      token: config.githubOrgToken,
+      fetchImpl,
+      signal,
+    }).catch(() => {});
+  }
+}
+
 export async function handleCampWrite({
   config,
   bearer,
@@ -460,6 +627,14 @@ export async function handleCampWrite({
       if (!Array.isArray(roles) || roles.length === 0) {
         throw new WriteHttpError(403, 'Administrator access required.');
       }
+      const teamInfo = await ensureDomainMentorTeam({
+        org: config.githubOrg,
+        token: config.githubOrgToken,
+        domainId,
+        fetchImpl,
+        signal,
+      }).catch(() => ({ ok: false, slug: teamSlugForDomain(domainId) }));
+
       const provisioned = [];
       for (let slotNumber = 1; slotNumber <= count; slotNumber++) {
         try {
@@ -480,6 +655,17 @@ export async function handleCampWrite({
             p_repo_url: repo.html_url,
             p_github_repo_id: repo.id,
           });
+          if (teamInfo.ok) {
+            await grantTeamRepoWriteAccess({
+              org: config.githubOrg,
+              teamSlug: teamInfo.slug,
+              owner: repo.owner,
+              repo: repo.name,
+              token: config.githubOrgToken,
+              fetchImpl,
+              signal,
+            }).catch(() => false);
+          }
           provisioned.push({ id: slotId, slot_number: slotNumber, repo_url: repo.html_url });
         } catch (error) {
           if (error instanceof GitHubOrgError) {
@@ -488,6 +674,22 @@ export async function handleCampWrite({
           throw error;
         }
       }
+
+      // Sync all currently assigned mentors for this domain so they get write access to new slots.
+      const domainMentors = await service.rest(
+        `domain_mentors?select=user_id&domain_id=eq.${encodeURIComponent(domainId)}`,
+      ).catch(() => []);
+      for (const row of Array.isArray(domainMentors) ? domainMentors : []) {
+        await syncMentorGitHubAccess({
+          config,
+          service,
+          userId: row.user_id,
+          domainId,
+          fetchImpl,
+          signal,
+        }).catch(() => {});
+      }
+
       return { slots: provisioned };
     }
     case 'book_slot_pr': {
@@ -612,13 +814,60 @@ export async function handleCampWrite({
       return { success: true };
     }
     case 'assign_mentor': {
+      const targetUser = uuid(body.user_id);
+      const targetDomain = domain(body.domain_id);
+      const remove = body.remove === true;
       await service.rpc('assign_domain_mentor', {
         p_actor: actor,
-        p_user: uuid(body.user_id),
-        p_domain: domain(body.domain_id),
-        p_remove: body.remove === true,
+        p_user: targetUser,
+        p_domain: targetDomain,
+        p_remove: remove,
       });
-      return { success: true };
+      if (remove) {
+        await removeMentorGitHubAccess({
+          config,
+          service,
+          userId: targetUser,
+          domainId: targetDomain,
+          fetchImpl,
+          signal,
+        }).catch(() => {});
+        return { success: true, removed: true };
+      }
+      const githubAccess = await syncMentorGitHubAccess({
+        config,
+        service,
+        userId: targetUser,
+        domainId: targetDomain,
+        fetchImpl,
+        signal,
+      });
+      return { success: true, github_access: githubAccess };
+    }
+    case 'sync_mentor_access': {
+      const roles = await service.rest(
+        `user_roles?select=role&user_id=eq.${encodeURIComponent(actor)}&role=eq.admin`,
+      );
+      if (!Array.isArray(roles) || roles.length === 0) {
+        throw new WriteHttpError(403, 'Administrator access required.');
+      }
+      const rows = body.user_id && body.domain_id
+        ? [{ user_id: uuid(body.user_id), domain_id: domain(body.domain_id) }]
+        : await service.rest('domain_mentors?select=user_id,domain_id');
+      const results = [];
+      for (const row of Array.isArray(rows) ? rows : []) {
+        results.push(
+          await syncMentorGitHubAccess({
+            config,
+            service,
+            userId: row.user_id,
+            domainId: row.domain_id,
+            fetchImpl,
+            signal,
+          }),
+        );
+      }
+      return { success: true, synced: results };
     }
     case 'update_settings': {
       const settings = body.settings;

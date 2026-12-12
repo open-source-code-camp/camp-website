@@ -396,6 +396,66 @@ export function Dashboard() {
           GitHub.
         </div>
       )}
+      {(read.data.mentor_assignments || []).length > 0 && (
+        <section className='panel' style={{ marginBottom: '1.5rem' }}>
+          <div className='panel-title'>
+            <h2>Your mentor team &amp; repository write access</h2>
+            <Users size={20} />
+          </div>
+          <div className='activity-list'>
+            {(read.data.mentor_assignments || []).map((assignment) => {
+              const state = assignment.github_access_state || 'not_synced';
+              return (
+                <div className='activity-item' key={assignment.domain_id}>
+                  <ShieldCheck size={18} />
+                  <div>
+                    <strong>
+                      {assignment.domain_name} · Team{' '}
+                      <code>@{assignment.github_team_slug || `${assignment.domain_id}-mentors`}</code>
+                    </strong>
+                    <p>
+                      {state === 'pending'
+                        ? 'GitHub invitation sent — accept your org/repo invite to activate write access.'
+                        : state === 'active'
+                        ? `Write access active on ${assignment.slots.length} slot repo(s).`
+                        : assignment.github_access_error ||
+                          'Ask a camp administrator to sync GitHub team write access.'}
+                      {assignment.slots.length > 0 && !preview && (
+                        <>
+                          {' · '}
+                          {assignment.slots.map((s) => s.repo_name).join(', ')}
+                        </>
+                      )}
+                    </p>
+                    {state === 'pending' && !preview && (
+                      <p>
+                        <External href='https://github.com/orgs/open-source-code-camp/invitation'>
+                          Accept GitHub organization / team invitation
+                        </External>
+                      </p>
+                    )}
+                  </div>
+                  <span
+                    className={`status ${
+                      state === 'active'
+                        ? 'status-approved'
+                        : state === 'pending'
+                        ? 'status-pending'
+                        : 'status-rejected'
+                    }`}
+                  >
+                    {state === 'active'
+                      ? 'Write active'
+                      : state === 'pending'
+                      ? 'Invite pending'
+                      : state}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
       <div className='community-stats'>
         <div>
           <GitPullRequest />
@@ -797,6 +857,27 @@ export function Review() {
           {slotBusyKey === 'sync' ? 'Syncing…' : 'Sync GitHub slots'}
         </button>
       </PageHeading>
+      {data.mentors.some((m) => m.user_id === user.id) && (
+        <div className='notice'>
+          Assigned GitHub mentor team(s):{' '}
+          {data.mentors
+            .filter((m) => m.user_id === user.id)
+            .map((m) =>
+              `@${m.github_team_slug || `${m.domain_id}-mentors`} (${m.github_access_state || 'not_synced'})`
+            )
+            .join(' · ')}
+          {data.mentors.some(
+            (m) => m.user_id === user.id && m.github_access_state === 'pending',
+          ) && !preview && (
+            <>
+              {' — '}
+              <External href='https://github.com/orgs/open-source-code-camp/invitation'>
+                Accept your pending GitHub invite
+              </External>
+            </>
+          )}
+        </div>
+      )}
       <div className='domain-capacities'>
         {assigned.map((d) => (
           <div className={`panel capacity-overview ${d.id}`} key={d.id}>
@@ -965,6 +1046,7 @@ export function Admin() {
     loading: authLoading,
     updateSettings,
     assignMentor,
+    syncMentorAccess,
     provisionSlots,
     notify,
   } = useCamp();
@@ -1107,8 +1189,18 @@ export function Admin() {
               setMentorError('');
               setBusy(true);
               try {
-                await assignMentor(mentor, domain);
-                notify('Mentor assignment saved.');
+                const res = await assignMentor(mentor, domain);
+                const gh = (res as { github_access?: { state?: string; team_slug?: string; repos_synced?: number; error?: string } } | void)?.github_access;
+                read.reload();
+                if (gh?.state === 'pending') {
+                  notify(`Mentor assigned and invited to @${gh.team_slug} (${gh.repos_synced ?? 0} repo(s) write access).`);
+                } else if (gh?.state === 'active') {
+                  notify(`Mentor assigned with active write access in @${gh.team_slug} (${gh.repos_synced ?? 0} repo(s)).`);
+                } else if (gh?.error) {
+                  notify(`Mentor saved in camp, but GitHub sync needs attention: ${gh.error}`);
+                } else {
+                  notify('Mentor assignment saved.');
+                }
               } catch (caught) {
                 setMentorError((caught as Error).message);
               } finally {
@@ -1167,7 +1259,12 @@ export function Admin() {
                       ?.username ||
                       'Registered mentor'}
                   </strong>
-                  <small>{data.domains.find((d) => d.id === m.domain_id)?.name}</small>
+                  <small>
+                    {data.domains.find((d) => d.id === m.domain_id)?.name} ·{' '}
+                    <code>@{m.github_team_slug || `${m.domain_id}-mentors`}</code> ·{' '}
+                    {m.github_access_state || 'not_synced'} ({m.github_access_repos ?? 0} repo(s))
+                    {m.github_access_error ? ` — ${m.github_access_error}` : ''}
+                  </small>
                 </span>
                 <button
                   className='icon-button'
@@ -1177,7 +1274,8 @@ export function Admin() {
                     setBusy(true);
                     try {
                       await assignMentor(m.user_id, m.domain_id, true);
-                      notify('Mentor assignment removed.');
+                      read.reload();
+                      notify('Mentor assignment and GitHub access removed.');
                     } catch (caught) {
                       notify((caught as Error).message);
                     } finally {
@@ -1190,6 +1288,28 @@ export function Admin() {
               </div>
             ))}
           </div>
+          {data.mentors.length > 0 && (
+            <button
+              type='button'
+              className='button secondary small-button'
+              style={{ marginTop: '0.75rem' }}
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                try {
+                  await syncMentorAccess();
+                  read.reload();
+                  notify('Synced GitHub team & write access for all assigned mentors.');
+                } catch (caught) {
+                  notify((caught as Error).message);
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              <RefreshCw size={14} />Sync GitHub team access
+            </button>
+          )}
         </section>
         <section className='panel'>
           <div className='panel-title'>

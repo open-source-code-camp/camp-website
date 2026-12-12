@@ -217,10 +217,28 @@ export function previewRead<N extends keyof ReadResults>(
           b.merged_at.localeCompare(a.merged_at)
         ),
       );
+      const mentor_assignments = data.mentors
+        .filter((m) => m.user_id === user.id)
+        .map((m) => ({
+          ...m,
+          github_team_slug: m.github_team_slug || `${m.domain_id}-mentors`,
+          github_access_state: m.github_access_state || 'active',
+          github_access_repos: slots.filter((s) => s.domain_id === m.domain_id).length,
+          domain_name: domains.find((d) => d.id === m.domain_id)?.name || m.domain_id,
+          slots: slots
+            .filter((s) => s.domain_id === m.domain_id)
+            .map((s) => ({
+              repo_owner: s.repo_owner,
+              repo_name: s.repo_name,
+              repo_url: s.repo_url,
+              slot_number: s.slot_number,
+            })),
+        }));
       result = {
         projects: mine,
         reviews: data.reviews.filter((r) => mine.some((p) => p.id === r.project_id)),
         contributions: activity.items,
+        mentor_assignments,
         open_slot_prs: [],
         open_contributions: [],
         summary: summaryFor(user.github_id, user.username),

@@ -96,6 +96,11 @@ export interface CampSettings {
 export interface MentorAssignment {
   user_id: string;
   domain_id: DomainId;
+  github_team_slug?: string;
+  github_access_state?: 'not_synced' | 'pending' | 'active' | 'failed';
+  github_access_repos?: number;
+  github_access_error?: string | null;
+  github_synced_at?: string | null;
 }
 export interface UserRole {
   user_id: string;
@@ -142,6 +147,9 @@ export interface DomainMentorInfo {
   username: string;
   display_name: string;
   avatar_url: string;
+  github_team_slug?: string;
+  github_access_state?: string;
+  github_access_repos?: number;
 }
 export interface OpenSlotPr {
   slot_id: string;
@@ -247,10 +255,15 @@ export interface ContributorResult {
   page: number;
   page_size: number;
 }
+export interface MentorDashboardAssignment extends MentorAssignment {
+  domain_name: string;
+  slots: Array<{ repo_owner: string; repo_name: string; repo_url: string; slot_number: number }>;
+}
 export interface DashboardResult {
   projects: Project[];
   reviews: ProjectReview[];
   contributions: Activity[];
+  mentor_assignments?: MentorDashboardAssignment[];
   open_slot_prs?: OpenSlotPr[];
   open_contributions?: OpenContributionPr[];
   summary: ContributionSummary;
