@@ -4310,3 +4310,26 @@ button.heatmap-cell:focus-visible {
   flex-direction: column;
   gap: 0.65rem;
 }
+.testing-gate-wrap {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.testing-gate-panel {
+  width: 100%;
+  max-width: 460px;
+}
+.testing-stage-banner {
+  background: #272219;
+  border-bottom: 1px solid #594b30;
+  color: var(--amber);
+  font-size: 0.85rem;
+  padding: 0.35rem 0;
+}
+.testing-stage-banner > .container {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}

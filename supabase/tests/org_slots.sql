@@ -88,6 +88,17 @@ select public.test_assert(
   jsonb_typeof(public.get_my_dashboard()->'camp_daily_contributions') = 'array',
   'admin dashboard returns camp_daily_contributions array'
 );
+select public.test_expect_error(
+  $cmd$select passcode from public.camp_access_settings$cmd$,
+  'permission denied'
+);
+reset role;
+set role service_role;
+update public.camp_access_settings set passcode = 'test-passcode' where id = true;
+select public.test_assert(
+  (select passcode from public.camp_access_settings where id = true) = 'test-passcode',
+  'service_role can read and update testing access passcode'
+);
 reset role;
 
 rollback;

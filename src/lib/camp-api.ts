@@ -66,6 +66,51 @@ async function parseError(response: Response, fallback: string): Promise<CampApi
   return new CampApiError(response.status, message, code);
 }
 
+export interface TestingAccessStatus {
+  stage: 'testing' | 'hosted';
+  unlocked: boolean;
+  configured: boolean;
+}
+
+export async function fetchTestingAccessStatus(signal?: AbortSignal): Promise<TestingAccessStatus> {
+  const base = resolveApiBase();
+  const response = await fetch(`${base}/camp/access`, {
+    method: 'GET',
+    credentials: 'include',
+    signal,
+  });
+  if (!response.ok) {
+    throw await parseError(response, 'Could not verify site access status.');
+  }
+  return response.json() as Promise<TestingAccessStatus>;
+}
+
+export async function unlockTestingSite(passcode: string): Promise<TestingAccessStatus> {
+  const base = resolveApiBase();
+  const response = await fetch(`${base}/camp/access`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ passcode }),
+  });
+  if (!response.ok) {
+    throw await parseError(response, 'Could not unlock testing site.');
+  }
+  return response.json() as Promise<TestingAccessStatus>;
+}
+
+export async function lockTestingSite(): Promise<TestingAccessStatus> {
+  const base = resolveApiBase();
+  const response = await fetch(`${base}/camp/access`, {
+    method: 'DELETE',
+    credentials: 'include',
+  });
+  if (!response.ok) {
+    throw await parseError(response, 'Could not lock testing site.');
+  }
+  return response.json() as Promise<TestingAccessStatus>;
+}
+
 export async function fetchCampBootstrap(
   accessToken?: string,
   signal?: AbortSignal,
@@ -75,6 +120,7 @@ export async function fetchCampBootstrap(
   if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
   const response = await fetch(`${base}/camp/bootstrap`, {
     method: 'GET',
+    credentials: 'include',
     headers,
     signal,
   });
@@ -113,6 +159,7 @@ export async function fetchCampRead<N extends keyof ReadResults>(
     if (options.force) query.set('fresh', '1');
     response = await fetch(`${base}/camp/read/${encodeURIComponent(name)}?${query.toString()}`, {
       method: 'GET',
+      credentials: 'include',
       headers,
       signal: options.signal,
     });
@@ -121,6 +168,7 @@ export async function fetchCampRead<N extends keyof ReadResults>(
     const suffix = options.force ? '?fresh=1' : '';
     response = await fetch(`${base}/camp/read/${encodeURIComponent(name)}${suffix}`, {
       method: 'POST',
+      credentials: 'include',
       headers,
       body: JSON.stringify({ args: args ?? {} }),
       signal: options.signal,
@@ -171,6 +219,7 @@ export async function fetchCampDiagnostics(
   const base = resolveApiBase();
   const response = await fetch(`${base}/camp/diagnostics`, {
     method: 'GET',
+    credentials: 'include',
     signal,
   });
   const data = await response.json() as CampDiagnosticsResult;
@@ -187,6 +236,7 @@ export async function inspectGitHubRepo(
   const base = resolveApiBase();
   const response = await fetch(`${base}/camp/inspect-repo`, {
     method: 'POST',
+    credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${accessToken}`,
@@ -210,6 +260,7 @@ export async function invokeCampWrite(
   const base = resolveApiBase();
   const response = await fetch(`${base}/camp/write`, {
     method: 'POST',
+    credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${accessToken}`,

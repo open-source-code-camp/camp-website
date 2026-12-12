@@ -1,3 +1,4 @@
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { contributionFromPull } from '../scripts/sync-lib.mjs';
 import { createCache } from './cache.mjs';
 import { clampPage, clampPageSize, filterLeaderboardCatalog, filterProjectCatalog } from './filter.mjs';
@@ -38,6 +39,55 @@ const PRIVATE_RPCS = new Set([
 const CATALOG_MAX_ITEMS = 500;
 const MAX_BODY_BYTES = 24_576;
 const MAX_WEBHOOK_BYTES = 262_144;
+const TESTING_COOKIE_NAME = 'oscc_testing_pass';
+const TESTING_COOKIE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+function parseCookies(headerValue) {
+  const result = {};
+  for (const part of String(headerValue || '').split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const name = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (!name) continue;
+    try {
+      result[name] = decodeURIComponent(val);
+    } catch {
+      result[name] = val;
+    }
+  }
+  return result;
+}
+
+function timingSafeEqualText(a, b) {
+  const hashA = createHash('sha256').update(String(a || '')).digest();
+  const hashB = createHash('sha256').update(String(b || '')).digest();
+  return timingSafeEqual(hashA, hashB);
+}
+
+function deriveTestingCookieKey(config, passcode) {
+  return `${config.serviceRoleKey || config.anonKey || 'oscc'}:testing-gate:${passcode}`;
+}
+
+function signTestingCookie(config, passcode, expiresAtMs = Date.now() + TESTING_COOKIE_TTL_MS) {
+  const exp = String(expiresAtMs);
+  const sig = createHmac('sha256', deriveTestingCookieKey(config, passcode)).update(exp).digest('hex');
+  return `${exp}.${sig}`;
+}
+
+function verifyTestingCookie(config, passcode, tokenValue) {
+  if (!passcode || typeof tokenValue !== 'string') return false;
+  const dot = tokenValue.indexOf('.');
+  if (dot <= 0) return false;
+  const exp = tokenValue.slice(0, dot);
+  const sig = tokenValue.slice(dot + 1);
+  const expNum = Number(exp);
+  if (!Number.isFinite(expNum) || expNum <= Date.now()) return false;
+  const expected = createHmac('sha256', deriveTestingCookieKey(config, passcode)).update(exp).digest('hex');
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
 
 class BackendError extends Error {
   constructor(status, message, code = '') {
@@ -61,6 +111,9 @@ function parseSupabaseConfig(env = {}) {
   const githubOrg = String(env.GITHUB_ORG || 'open-source-code-camp').trim();
   const githubOrgToken = String(env.GITHUB_ORG_TOKEN || '').trim();
   const githubWebhookSecret = String(env.GITHUB_WEBHOOK_SECRET || '').trim();
+  const rawStage = String(env.CAMP_STAGE || env.VITE_CAMP_STAGE || 'hosted').trim().toLowerCase();
+  const campStage = rawStage === 'testing' ? 'testing' : 'hosted';
+  const testingAccessFallback = String(env.CAMP_ACCESS_PASS || '').trim();
   const rawOrigins = env.FRONTEND_URLS !== undefined
     ? String(env.FRONTEND_URLS)
     : 'http://localhost:5173,http://127.0.0.1:5173';
@@ -76,6 +129,8 @@ function parseSupabaseConfig(env = {}) {
     githubOrg,
     githubOrgToken,
     githubWebhookSecret,
+    campStage,
+    testingAccessFallback,
     frontendUrls,
   };
 }
@@ -1059,6 +1114,38 @@ export function createCampHandler({
     return progress;
   }
 
+  async function loadTestingPasscode(config, force, signal) {
+    if (config.campStage !== 'testing') return '';
+    if (!config.url || !config.serviceRoleKey) return config.testingAccessFallback;
+    const cached = await cache.getOrLoad(
+      'testing-access-pass',
+      async () => {
+        const service = createServiceClient(config, fetchImpl, signal);
+        const rows = await service.rest('camp_access_settings?select=passcode&id=eq.true&limit=1').catch(
+          () => [],
+        );
+        const row = Array.isArray(rows) ? rows[0] : rows;
+        const dbPass = String(row?.passcode || '').trim();
+        return dbPass || config.testingAccessFallback;
+      },
+      { ttlMs: 15_000, staleTtlMs: 0, tags: ['testing-access'], force },
+    ).catch(() => ({ value: config.testingAccessFallback }));
+    return String(cached?.value || config.testingAccessFallback || '').trim();
+  }
+
+  async function inspectTestingAccess(config, request, force, signal) {
+    if (config.campStage !== 'testing') {
+      return { stage: 'hosted', unlocked: true, configured: true };
+    }
+    const passcode = await loadTestingPasscode(config, force, signal);
+    if (!passcode) {
+      return { stage: 'testing', unlocked: false, configured: false };
+    }
+    const cookies = parseCookies(request.headers.get('cookie'));
+    const unlocked = verifyTestingCookie(config, passcode, cookies[TESTING_COOKIE_NAME]);
+    return { stage: 'testing', unlocked, configured: true };
+  }
+
   async function handleGitHubWebhook(config, request, rawBody) {
     if (!config.githubWebhookSecret) {
       throw new BackendError(503, 'GITHUB_WEBHOOK_SECRET is not configured.');
@@ -1177,8 +1264,9 @@ export function createCampHandler({
     });
     if (origin && originAllowed) {
       headers.set('Access-Control-Allow-Origin', origin);
+      headers.set('Access-Control-Allow-Credentials', 'true');
       headers.set('Access-Control-Allow-Headers', 'authorization, content-type, x-github-provider-token');
-      headers.set('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      headers.set('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
     }
 
     const json = (payload, status = 200, extraHeaders = {}) => {
@@ -1194,8 +1282,93 @@ export function createCampHandler({
       return new Response(null, { status: 204, headers });
     }
 
+    const force = url.searchParams.get('fresh') === '1';
+    const isSecureReq = url.protocol === 'https:' ||
+      request.headers.get('x-forwarded-proto') === 'https';
+    const isCrossOrigin = Boolean(origin && origin !== requestOrigin);
+    const sameSiteFlag = isSecureReq && isCrossOrigin ? 'SameSite=None' : 'SameSite=Lax';
+
     if (url.pathname === '/api/health' && request.method === 'GET') {
-      return json({ ok: true, cache: cache.info() }, 200, { 'Cache-Control': 'no-store' });
+      return json(
+        { ok: true, stage: config.campStage, cache: cache.info() },
+        200,
+        { 'Cache-Control': 'no-store' },
+      );
+    }
+
+    if (url.pathname === '/api/camp/access') {
+      if (request.method === 'GET') {
+        const access = await inspectTestingAccess(config, request, force, request.signal);
+        return json(access, 200, { 'Cache-Control': 'no-store' });
+      }
+      if (request.method === 'POST') {
+        const rawBody = await request.text();
+        if (rawBody.length > 4096) {
+          return json({ error: 'Request too large.' }, 413, { 'Cache-Control': 'no-store' });
+        }
+        let body;
+        try {
+          body = JSON.parse(rawBody || '{}');
+        } catch {
+          return json({ error: 'Send a valid JSON request.' }, 400, { 'Cache-Control': 'no-store' });
+        }
+        if (config.campStage !== 'testing') {
+          return json(
+            { ok: true, stage: 'hosted', unlocked: true, configured: true },
+            200,
+            { 'Cache-Control': 'no-store' },
+          );
+        }
+        const expected = await loadTestingPasscode(config, true, request.signal);
+        if (!expected) {
+          return json(
+            {
+              error:
+                'Testing passcode is not set in Supabase yet (camp_access_settings.passcode).',
+              code: 'PASSCODE_NOT_CONFIGURED',
+            },
+            503,
+            { 'Cache-Control': 'no-store' },
+          );
+        }
+        const entered = typeof body?.passcode === 'string' ? body.passcode.trim() : '';
+        if (!entered || !timingSafeEqualText(entered, expected)) {
+          return json(
+            { error: 'Incorrect testing passcode.' },
+            403,
+            { 'Cache-Control': 'no-store' },
+          );
+        }
+        const cookieVal = signTestingCookie(config, expected);
+        const cookieFlags = [
+          `${TESTING_COOKIE_NAME}=${encodeURIComponent(cookieVal)}`,
+          'Path=/',
+          'HttpOnly',
+          sameSiteFlag,
+          `Max-Age=${Math.floor(TESTING_COOKIE_TTL_MS / 1000)}`,
+          ...(isSecureReq ? ['Secure'] : []),
+        ].join('; ');
+        return json(
+          { ok: true, stage: 'testing', unlocked: true, configured: true },
+          200,
+          { 'Cache-Control': 'no-store', 'Set-Cookie': cookieFlags },
+        );
+      }
+      if (request.method === 'DELETE') {
+        const clearFlags = [
+          `${TESTING_COOKIE_NAME}=`,
+          'Path=/',
+          'HttpOnly',
+          sameSiteFlag,
+          'Max-Age=0',
+          ...(isSecureReq ? ['Secure'] : []),
+        ].join('; ');
+        return json(
+          { ok: true, stage: config.campStage, unlocked: config.campStage !== 'testing' },
+          200,
+          { 'Cache-Control': 'no-store', 'Set-Cookie': clearFlags },
+        );
+      }
     }
 
     if (!config.url || !config.anonKey) {
@@ -1207,8 +1380,6 @@ export function createCampHandler({
     }
 
     const bearer = request.headers.get('authorization')?.match(/^Bearer\s+(.+)$/i)?.[1] || '';
-    const force = url.searchParams.get('fresh') === '1';
-
     try {
       if (url.pathname === '/api/webhooks/github' && request.method === 'POST') {
         const rawBody = await request.text();
@@ -1217,6 +1388,22 @@ export function createCampHandler({
         }
         const result = await handleGitHubWebhook(config, request, rawBody);
         return json(result, 200, { 'Cache-Control': 'no-store' });
+      }
+
+      if (config.campStage === 'testing') {
+        const access = await inspectTestingAccess(config, request, force, request.signal);
+        if (!access.unlocked) {
+          return json(
+            {
+              error: access.configured
+                ? 'Testing passcode required to access the camp.'
+                : 'Testing passcode is not set in Supabase yet (camp_access_settings.passcode).',
+              code: 'TESTING_LOCKED',
+            },
+            401,
+            { 'Cache-Control': 'no-store' },
+          );
+        }
       }
 
       if (url.pathname === '/api/camp/diagnostics' && request.method === 'GET') {

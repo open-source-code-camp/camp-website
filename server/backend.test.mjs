@@ -1326,3 +1326,102 @@ test('personal mentor repo PR/issue fetch falls back to mentor token, avoids org
   assert.equal(authedBody.mentor_open_issues[0].issue_number, 5);
 });
 
+test('CAMP_STAGE=testing locks endpoints behind Supabase camp_access_settings.passcode and invalidates old cookies on passcode change', async () => {
+  let dbPasscode = 'camp-secret-2026';
+
+  const fetchImpl = async (input) => {
+    const url = String(input);
+    if (url.includes('/rest/v1/camp_access_settings?')) {
+      return new Response(JSON.stringify([{ passcode: dbPasscode }]), { status: 200 });
+    }
+    if (url.includes('/rest/v1/domains')) {
+      return new Response(
+        JSON.stringify([
+          { id: 'web-dev', name: 'Web Development' },
+          { id: 'game-dev', name: 'Game Development' },
+          { id: 'ai-ml', name: 'AI & ML' },
+        ]),
+        { status: 200 },
+      );
+    }
+    if (url.includes('/rest/v1/camp_settings')) {
+      return new Response(JSON.stringify([{ id: true, name: 'OSCC', registration_open: true }]), {
+        status: 200,
+      });
+    }
+    return new Response('{}', { status: 500 });
+  };
+
+  const testingHandler = createCampHandler({
+    env: {
+      SUPABASE_URL: 'https://example.supabase.co',
+      SUPABASE_ANON_KEY: 'anon-key',
+      SUPABASE_SERVICE_ROLE_KEY: 'service-role-key',
+      CAMP_STAGE: 'testing',
+    },
+    fetchImpl,
+  });
+
+  const statusBefore = await testingHandler(new Request('https://camp.example/api/camp/access'));
+  assert.equal(statusBefore.status, 200);
+  assert.deepEqual(await statusBefore.json(), {
+    stage: 'testing',
+    unlocked: false,
+    configured: true,
+  });
+
+  const blocked = await testingHandler(new Request('https://camp.example/api/camp/bootstrap'));
+  assert.equal(blocked.status, 401);
+  assert.equal((await blocked.json()).code, 'TESTING_LOCKED');
+
+  const wrong = await testingHandler(
+    new Request('https://camp.example/api/camp/access', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ passcode: 'wrong-pass' }),
+    }),
+  );
+  assert.equal(wrong.status, 403);
+
+  const unlock = await testingHandler(
+    new Request('https://camp.example/api/camp/access', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ passcode: 'camp-secret-2026' }),
+    }),
+  );
+  assert.equal(unlock.status, 200);
+  const setCookie = unlock.headers.get('set-cookie') || '';
+  const cookiePair = setCookie.split(';')[0];
+  assert.match(cookiePair, /^oscc_testing_pass=/);
+
+  const allowed = await testingHandler(
+    new Request('https://camp.example/api/camp/bootstrap', {
+      headers: { Cookie: cookiePair },
+    }),
+  );
+  assert.equal(allowed.status, 200);
+
+  // Rotating passcode in Supabase invalidates previously signed cookies
+  dbPasscode = 'new-secret-pass';
+  const invalidated = await testingHandler(
+    new Request('https://camp.example/api/camp/bootstrap?fresh=1', {
+      headers: { Cookie: cookiePair },
+    }),
+  );
+  assert.equal(invalidated.status, 401);
+
+  // Hosted stage stays open without cookie
+  const hostedHandler = createCampHandler({
+    env: {
+      SUPABASE_URL: 'https://example.supabase.co',
+      SUPABASE_ANON_KEY: 'anon-key',
+      SUPABASE_SERVICE_ROLE_KEY: 'service-role-key',
+      CAMP_STAGE: 'hosted',
+    },
+    fetchImpl,
+  });
+  const hostedRes = await hostedHandler(new Request('https://camp.example/api/camp/bootstrap'));
+  assert.equal(hostedRes.status, 200);
+});
+
