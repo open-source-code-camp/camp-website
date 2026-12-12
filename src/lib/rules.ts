@@ -42,8 +42,11 @@ export const badgesFor = (summary?: ContributionSummary) => [
   },
 ];
 export const slotsUsed = (projects: Project[], domainId: string) =>
-  projects.filter((project) => project.domain_id === domainId && project.status === 'approved')
-    .length;
+  projects.filter((project) =>
+    project.domain_id === domainId &&
+    project.status === 'approved' &&
+    project.source_type !== 'mentor_personal'
+  ).length;
 export const statusLabel = (status: string) =>
   ({
     pending: 'Awaiting review',

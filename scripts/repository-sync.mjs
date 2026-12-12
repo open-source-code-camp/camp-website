@@ -14,10 +14,14 @@ export async function syncRepository(
     (error instanceof Error ? error.message : 'Synchronization failed.').slice(0, 500);
   try {
     ({ body: repository } = await github(`/repositories/${project.github_repo_id}`));
-    if (
-      repository.private || repository.id !== project.github_repo_id ||
-      repository.owner?.id !== project.github_owner_id || repository.owner?.type !== 'User'
-    ) {
+    const validOrgSlot = Boolean(project.slot_id) &&
+      repository.owner?.type === 'Organization' &&
+      String(repository.owner?.login || '').toLowerCase() ===
+        String(project.repo_owner || '').toLowerCase();
+    const validPersonal = !project.slot_id &&
+      repository.owner?.id === project.github_owner_id &&
+      repository.owner?.type === 'User';
+    if (repository.private || repository.id !== project.github_repo_id || (!validOrgSlot && !validPersonal)) {
       throw new Error('Repository ownership or visibility changed. Organizer review is required.');
     }
   } catch (error) {

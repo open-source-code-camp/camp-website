@@ -34,19 +34,42 @@ export function previewRead<N extends keyof ReadResults>(
       domain_id: p.domain_id,
     };
   });
-  const projects = data.projects.map((p) => ({
-    ...p,
-    merged_prs: eligible.filter((c) => c.project_id === p.id).length,
-    contributors_count:
-      new Set(eligible.filter((c) => c.project_id === p.id).map((c) => c.github_user_id)).size,
-    owner_avatar_url: data.profiles.find((profile) => profile.id === p.owner_id)?.avatar_url || '',
-    owner_username: data.profiles.find((profile) => profile.id === p.owner_id)?.username ||
-      p.repo_owner,
-  }));
+  const projects = data.projects.map((p) => {
+    const ownerProfile = data.profiles.find((profile) => profile.id === p.owner_id);
+    const mentorProfile = data.profiles.find((profile) => profile.id === p.mentor_id);
+    return {
+      ...p,
+      merged_prs: eligible.filter((c) => c.project_id === p.id).length,
+      contributors_count:
+        new Set(eligible.filter((c) => c.project_id === p.id).map((c) => c.github_user_id)).size,
+      owner_avatar_url: ownerProfile?.avatar_url || '',
+      owner_username: ownerProfile?.username || p.repo_owner,
+      owner_display_name: ownerProfile?.display_name || ownerProfile?.username || p.repo_owner,
+      mentor_username: mentorProfile?.username || '',
+      mentor_display_name: mentorProfile?.display_name || mentorProfile?.username || '',
+      mentor_avatar_url: mentorProfile?.avatar_url || '',
+    };
+  });
+  const slots = data.slots || [];
   const domains = data.domains.map((d) => ({
     ...d,
     approved_projects: slotsUsed(data.projects, d.id),
+    mentor_projects: data.projects.filter(
+      (p) => p.domain_id === d.id && p.status === 'approved' && p.source_type === 'mentor_personal',
+    ).length,
+    open_slots: slots.filter((s) => s.domain_id === d.id && s.status === 'open').length,
+    booked_slots: slots.filter((s) => s.domain_id === d.id && s.status === 'booked').length,
   }));
+  const domain_mentors = data.mentors.map((m) => {
+    const profile = data.profiles.find((p) => p.id === m.user_id);
+    return {
+      user_id: m.user_id,
+      domain_id: m.domain_id,
+      username: profile?.username || 'mentor',
+      display_name: profile?.display_name || profile?.username || 'Mentor',
+      avatar_url: profile?.avatar_url || '',
+    };
+  });
   const page = Math.max(1, Number(args.p_page) || 1),
     size = Math.max(1, Math.min(50, Number(args.p_page_size) || 25));
   const paged = <T>(rows: T[]) => ({
@@ -65,8 +88,11 @@ export function previewRead<N extends keyof ReadResults>(
         domains,
         settings: data.settings,
         mentors: data.profiles.filter((p) => data.mentors.some((m) => m.user_id === p.id)),
+        domain_mentors,
+        slots,
         stats: {
           approved_projects: approved.length,
+          mentor_projects: approved.filter((p) => p.source_type === 'mentor_personal').length,
           merged_prs: eligible.length,
           available_slots: domains.reduce(
             (sum, d) => sum + Math.max(0, d.capacity - d.approved_projects),
@@ -195,6 +221,8 @@ export function previewRead<N extends keyof ReadResults>(
         projects: mine,
         reviews: data.reviews.filter((r) => mine.some((p) => p.id === r.project_id)),
         contributions: activity.items,
+        open_slot_prs: [],
+        open_contributions: [],
         summary: summaryFor(user.github_id, user.username),
         total: activity.total,
         page,
@@ -216,6 +244,10 @@ export function previewRead<N extends keyof ReadResults>(
       result = {
         projects: list.items,
         domains: assigned,
+        slots: slots.filter((s) =>
+          assigned.some((d) => d.id === s.domain_id) &&
+          (!args.p_domain || s.domain_id === args.p_domain)
+        ),
         total: list.total,
         page,
         page_size: size,
@@ -233,6 +265,7 @@ export function previewRead<N extends keyof ReadResults>(
         mentor_profiles: data.profiles.filter((p) => data.mentors.some((m) => m.user_id === p.id)),
         domains,
         mentors: data.mentors,
+        slots,
         settings: data.settings,
         sync_runs: [],
         audit_logs: [],

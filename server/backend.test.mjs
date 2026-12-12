@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
 import { createCache } from './cache.mjs';
 import { filterLeaderboardCatalog, filterProjectCatalog } from './filter.mjs';
 import { createCampHandler } from './handler.mjs';
@@ -478,5 +479,265 @@ test('diagnostics route reports Supabase REST, RPC, auth, and service-role statu
   assert.equal(body.checks.supabaseRpc.hasStats, true);
   assert.equal(body.checks.supabaseAuth.githubEnabled, true);
   assert.equal(body.checks.supabaseServiceRole.ok, true);
+});
+
+test('slot booking and webhook close only slot-allocation PRs and keep normal PRs open', async () => {
+  const closedPrNumbers = [];
+  const grantedUsers = [];
+  const bookedCalls = [];
+  const secret = 'webhook-secret';
+
+  const fetchImpl = async (input, init = {}) => {
+    const url = String(input);
+    if (url.includes('/rest/v1/domain_slots?select=*&github_repo_id=eq.7001')) {
+      return new Response(
+        JSON.stringify([
+          {
+            id: '33333333-3333-4333-8333-333333333333',
+            domain_id: 'web-dev',
+            slot_number: 1,
+            repo_owner: 'open-source-code-camp',
+            repo_name: 'web-dev-slot-1',
+            repo_url: 'https://github.com/open-source-code-camp/web-dev-slot-1',
+            github_repo_id: 7001,
+            status: 'open',
+          },
+        ]),
+        { status: 200 },
+      );
+    }
+    if (url.includes('/rest/v1/profiles?select=id&github_id=eq.77')) {
+      return new Response(JSON.stringify([{ id: '44444444-4444-4444-8444-444444444444' }]), {
+        status: 200,
+      });
+    }
+    if (url.endsWith('/rest/v1/rpc/book_domain_slot')) {
+      bookedCalls.push(JSON.parse(String(init.body)));
+      return new Response(JSON.stringify('55555555-5555-4555-8555-555555555555'), { status: 200 });
+    }
+    if (url.endsWith('/rest/v1/rpc/mark_slot_maintainer_granted')) {
+      return new Response('null', { status: 200 });
+    }
+    if (
+      url.startsWith(
+        'https://api.github.com/repos/open-source-code-camp/web-dev-slot-1/collaborators/',
+      )
+    ) {
+      grantedUsers.push(url.split('/').pop());
+      return new Response(null, { status: 204 });
+    }
+    if (
+      url.startsWith(
+        'https://api.github.com/repos/open-source-code-camp/web-dev-slot-1/pulls?state=open',
+      )
+    ) {
+      return new Response(
+        JSON.stringify([
+          { number: 2, labels: [{ name: 'slot-allocation' }], user: { login: 'other-applicant' } },
+          { number: 3, labels: [{ name: 'bug' }], user: { login: 'regular-contributor' } },
+          { number: 4, labels: [], user: { login: 'docs-contributor' } },
+        ]),
+        { status: 200 },
+      );
+    }
+    if (
+      url.includes('/repos/open-source-code-camp/web-dev-slot-1/issues/') &&
+      url.endsWith('/comments')
+    ) {
+      return new Response('{}', { status: 201 });
+    }
+    if (url.includes('/repos/open-source-code-camp/web-dev-slot-1/pulls/') && init.method === 'PATCH') {
+      closedPrNumbers.push(Number(url.split('/').pop()));
+      return new Response('{}', { status: 200 });
+    }
+    return new Response('{}', { status: 500 });
+  };
+
+  const handler = createCampHandler({
+    env: {
+      SUPABASE_URL: 'https://example.supabase.co',
+      SUPABASE_ANON_KEY: 'anon-key',
+      SUPABASE_SERVICE_ROLE_KEY: 'service-role-key',
+      GITHUB_ORG_TOKEN: 'gh-org-token',
+      GITHUB_WEBHOOK_SECRET: secret,
+    },
+    fetchImpl,
+  });
+
+  const webhookPayload = JSON.stringify({
+    action: 'closed',
+    repository: { id: 7001, name: 'web-dev-slot-1', owner: { login: 'open-source-code-camp' } },
+    pull_request: {
+      number: 1,
+      merged: true,
+      merged_at: '2026-12-12T10:00:00Z',
+      title: 'Camp Portal Slot Proposal',
+      body: 'Thumbnail: https://example.com/cover.png\nTech: React, TypeScript\n\nA community portal built cleanly for contributors.',
+      labels: [{ name: 'slot-allocation' }],
+      user: { id: 901, login: 'winner-dev' },
+      merged_by: { id: 77, login: 'mentor-alice' },
+    },
+  });
+  const sig = 'sha256=' + createHmac('sha256', secret).update(webhookPayload).digest('hex');
+
+  const badSig = await handler(
+    new Request('https://camp.example/api/webhooks/github', {
+      method: 'POST',
+      headers: { 'x-github-event': 'pull_request', 'x-hub-signature-256': 'sha256=bad' },
+      body: webhookPayload,
+    }),
+  );
+  assert.equal(badSig.status, 401);
+
+  const ok = await handler(
+    new Request('https://camp.example/api/webhooks/github', {
+      method: 'POST',
+      headers: { 'x-github-event': 'pull_request', 'x-hub-signature-256': sig },
+      body: webhookPayload,
+    }),
+  );
+  assert.equal(ok.status, 200);
+  const body = await ok.json();
+  assert.equal(body.booked.maintainer_granted, true);
+  assert.deepEqual(grantedUsers, ['winner-dev']);
+  assert.deepEqual(closedPrNumbers, [2]);
+  assert.equal(bookedCalls[0].p_thumbnail_url, 'https://example.com/cover.png');
+  assert.equal(bookedCalls[0].p_mentor_id, '44444444-4444-4444-8444-444444444444');
+});
+
+test('dashboard syncs pre-login merged PRs and open PRs on GitHub immediately', async () => {
+  const upserted = [];
+  const fetchImpl = async (input, init = {}) => {
+    const url = String(input);
+    if (url.endsWith('/rest/v1/rpc/get_my_dashboard')) {
+      return new Response(
+        JSON.stringify({
+          projects: [],
+          reviews: [],
+          contributions: upserted.length
+            ? [{ id: 'c1', pr_number: 9, title: 'Fix search', project_id: 'proj-1', project_title: 'Open Campus', domain_id: 'web-dev', merged_at: '2026-12-10T00:00:00Z', author_login: 'gh-dev' }]
+            : [],
+          summary: { github_id: 505, username: 'gh-dev', merged_prs: upserted.length, projects_count: upserted.length ? 1 : 0 },
+          total: upserted.length,
+          page: 1,
+          page_size: 25,
+        }),
+        { status: 200 },
+      );
+    }
+    if (url.includes('/rest/v1/projects?select=')) {
+      return new Response(
+        JSON.stringify([
+          {
+            id: 'proj-1',
+            title: 'Open Campus',
+            domain_id: 'web-dev',
+            github_repo_id: 8001,
+            repo_owner: 'mentor-1',
+            repo_name: 'open-campus',
+            approved_at: '2026-12-01T00:00:00Z',
+            slot_id: null,
+          },
+        ]),
+        { status: 200 },
+      );
+    }
+    if (url.includes('/rest/v1/domain_slots?select=')) {
+      return new Response(
+        JSON.stringify([
+          {
+            id: 'slot-1',
+            domain_id: 'web-dev',
+            slot_number: 1,
+            repo_owner: 'open-source-code-camp',
+            repo_name: 'web-dev-slot-1',
+            repo_url: 'https://github.com/open-source-code-camp/web-dev-slot-1',
+            github_repo_id: 7001,
+            status: 'open',
+          },
+        ]),
+        { status: 200 },
+      );
+    }
+    if (url.includes('/rest/v1/camp_settings?select=starts_at')) {
+      return new Response(JSON.stringify([{ starts_at: '2026-12-01T00:00:00Z', ends_at: null }]), {
+        status: 200,
+      });
+    }
+    if (url.includes('https://api.github.com/search/issues?q=') && url.includes('is%3Aopen')) {
+      return new Response(
+        JSON.stringify({
+          items: [
+            {
+              number: 4,
+              title: 'My slot proposal',
+              html_url: 'https://github.com/open-source-code-camp/web-dev-slot-1/pull/4',
+              repository_url: 'https://api.github.com/repos/open-source-code-camp/web-dev-slot-1',
+              labels: [{ name: 'slot-allocation' }],
+              created_at: '2026-12-11T00:00:00Z',
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    }
+    if (url.includes('https://api.github.com/search/issues?q=') && url.includes('is%3Amerged')) {
+      return new Response(
+        JSON.stringify({
+          items: [
+            {
+              number: 9,
+              title: 'Fix search',
+              html_url: 'https://github.com/mentor-1/open-campus/pull/9',
+              repository_url: 'https://api.github.com/repos/mentor-1/open-campus',
+              labels: [],
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    }
+    if (url === 'https://api.github.com/repos/mentor-1/open-campus/pulls/9') {
+      return new Response(
+        JSON.stringify({
+          number: 9,
+          title: 'Fix search',
+          html_url: 'https://github.com/mentor-1/open-campus/pull/9',
+          merged_at: '2026-12-10T00:00:00Z',
+          user: { id: 505, login: 'gh-dev', type: 'User', avatar_url: '' },
+          base: { repo: { id: 8001 } },
+        }),
+        { status: 200 },
+      );
+    }
+    if (url.includes('/rest/v1/pull_requests?on_conflict=')) {
+      upserted.push(...JSON.parse(String(init.body)));
+      return new Response(null, { status: 201 });
+    }
+    return new Response('{}', { status: 500 });
+  };
+
+  const handler = createCampHandler({
+    env: {
+      SUPABASE_URL: 'https://example.supabase.co',
+      SUPABASE_ANON_KEY: 'anon-key',
+      SUPABASE_SERVICE_ROLE_KEY: 'service-role-key',
+    },
+    fetchImpl,
+  });
+
+  const res = await handler(
+    new Request('https://camp.example/api/camp/read/get_my_dashboard', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer user-jwt', 'Content-Type': 'application/json' },
+      body: '{}',
+    }),
+  );
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(upserted.length, 1);
+  assert.equal(body.summary.merged_prs, 1);
+  assert.equal(body.open_slot_prs.length, 1);
+  assert.equal(body.open_slot_prs[0].is_slot_allocation, true);
 });
 

@@ -201,4 +201,46 @@ describe('camp preview workflows', () => {
       expect(screen.getByRole('alert').textContent).toContain('This domain is full')
     );
   });
+  it('shows mentor and maintainer names on project cards and lets mentors link personal repos and book open slot PRs', async () => {
+    window.history.replaceState({}, '', '/projects');
+    render(<App />);
+    expect(screen.getAllByText(/Mentor:/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Maintainer:/).length).toBeGreaterThan(0);
+
+    window.history.replaceState({}, '', '/dashboard');
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: 'Explore preview workspace' }));
+    fireEvent.change(screen.getByRole('combobox', { name: 'View as' }), {
+      target: { value: 'mentor' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Add mentor repository' }));
+    const dialog = screen.getByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText('Project name'), {
+      target: { value: 'Mentor Studio' },
+    });
+    fireEvent.change(within(dialog).getByLabelText(/GitHub repository URL/), {
+      target: { value: 'https://github.com/camp-mentor/mentor-studio' },
+    });
+    fireEvent.change(within(dialog).getByLabelText(/Thumbnail image URL/), {
+      target: { value: 'https://example.com/studio.png' },
+    });
+    fireEvent.change(within(dialog).getByLabelText(/What are you building/), {
+      target: {
+        value:
+          'A personal open-source repository linked by the domain mentor without copying code.',
+      },
+    });
+    fireEvent.change(within(dialog).getByLabelText('Where can contributors help?'), {
+      target: { value: 'Components and docs' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Link mentor repository' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(screen.getByRole('heading', { name: 'Mentor Studio' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('link', { name: 'Mentor review' }));
+    fireEvent.click(screen.getAllByRole('button', { name: 'Accept, Merge & Book Slot' })[0]);
+    await waitFor(() =>
+      expect(screen.getByText(/Slot #3 booked for @camp-builder/)).toBeTruthy()
+    );
+  });
 });

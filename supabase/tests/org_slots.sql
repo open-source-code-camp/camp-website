@@ -1,0 +1,75 @@
+-- Isolated org-slot booking, mentor personal repos, thumbnail/mentor attribution,
+-- and pre-login slot attachment tests.
+begin;
+set role service_role;
+
+-- Provision 2 open slots in ai-ml
+select public.provision_domain_slot(
+  '00000000-0000-0000-0000-000000000001',
+  'ai-ml',
+  1,
+  'open-source-code-camp',
+  'ai-ml-slot-1',
+  'https://github.com/open-source-code-camp/ai-ml-slot-1',
+  7001
+);
+
+-- Unregistered GitHub user 8888 books ai-ml-slot-1 via PR #12
+select public.book_domain_slot(
+  (select id from public.domain_slots where github_repo_id = 7001),
+  12,
+  8888,
+  'gh-only-maintainer',
+  'AI Slot Project',
+  'An open source AI slot project built and maintained by a GitHub-first contributor.',
+  array['Python'],
+  'Dataset prep and docs',
+  'https://example.com/thumb.png',
+  '2026-03-05T00:00:00Z',
+  '00000000-0000-0000-0000-000000000004',
+  '00000000-0000-0000-0000-000000000001'
+);
+
+-- Second booking attempt on the same slot must fail
+select public.test_expect_error(
+  $cmd$select public.book_domain_slot((select id from public.domain_slots where github_repo_id = 7001), 15, 1006, 'builder-6', 'Late PR', 'Too late to claim this slot after first merge.', array['Python'], 'Docs', '', '2026-03-06T00:00:00Z', null, '00000000-0000-0000-0000-000000000001')$cmd$,
+  'already booked'
+);
+
+-- Pre-login user signs in later: slot and project owner_id link automatically
+insert into auth.users(id) values('00000000-0000-0000-0000-000000000088');
+insert into auth.identities(user_id, provider_id, provider, identity_data)
+values('00000000-0000-0000-0000-000000000088', '8888', 'github', '{"sub":"8888","user_name":"gh-only-maintainer","name":"GH Maintainer"}');
+
+select public.test_assert(
+  (select owner_id from public.projects where github_repo_id = 7001) = '00000000-0000-0000-0000-000000000088',
+  'slot project won on GitHub before login attaches automatically on first sign-in'
+);
+select public.test_assert(
+  (select mentor_username from public.project_summaries where github_repo_id = 7001) = 'renamed-builder',
+  'project summary includes mentor username'
+);
+select public.test_assert(
+  (select thumbnail_url from public.project_summaries where github_repo_id = 7001) = 'https://example.com/thumb.png',
+  'project summary includes thumbnail_url'
+);
+
+-- Assigned mentor can add multiple personal repos without consuming domain capacity
+update public.domains set capacity = 0 where id = 'game-dev';
+select public.add_mentor_project(
+  '00000000-0000-0000-0000-000000000002',
+  '{"domain_id":"game-dev","title":"Mentor Game Repo 1","description":"A personal open-source game engine maintained by the domain mentor.","tech_stack":["Rust"],"help_needed":"Shaders","thumbnail_url":"https://example.com/game1.png"}'::jsonb,
+  '{"id":7101,"name":"mentor-game-1","html_url":"https://github.com/builder-2/mentor-game-1","private":false,"stargazers_count":5,"has_issues":true,"owner":{"id":1002,"login":"builder-2","type":"User"}}'::jsonb
+);
+select public.add_mentor_project(
+  '00000000-0000-0000-0000-000000000002',
+  '{"domain_id":"game-dev","title":"Mentor Game Repo 2","description":"A second personal open-source game toolkit maintained by the same mentor.","tech_stack":["TypeScript"],"help_needed":"Tests","thumbnail_url":""}'::jsonb,
+  '{"id":7102,"name":"mentor-game-2","html_url":"https://github.com/builder-2/mentor-game-2","private":false,"stargazers_count":2,"has_issues":true,"owner":{"id":1002,"login":"builder-2","type":"User"}}'::jsonb
+);
+select public.test_assert(
+  (select count(*) from public.projects where owner_id = '00000000-0000-0000-0000-000000000002' and source_type = 'mentor_personal') = 2,
+  'mentor can attach multiple personal repositories bypassing participant slot limits'
+);
+
+rollback;
+select 'Org slot booking, mentor personal repos, and pre-login linking checks passed.' as result;

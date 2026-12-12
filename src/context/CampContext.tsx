@@ -66,6 +66,10 @@ interface CampContextValue {
   resetPreview: () => void;
   simulateMerge: () => void;
   submit: (input: ProposalInput) => Promise<void>;
+  addMentorProject: (input: ProposalInput) => Promise<void>;
+  provisionSlots: (domain: DomainId, count: number) => Promise<void>;
+  bookSlotPr: (slotId: string, prNumber: number) => Promise<void>;
+  syncSlots: (domain?: DomainId) => Promise<void>;
   review: (id: string, decision: ReviewDecision, feedback: string) => Promise<void>;
   updateProject: (id: string, description: string, deployment_url: string) => Promise<void>;
   setCapacity: (domain: DomainId, capacity: number) => Promise<void>;
@@ -219,7 +223,10 @@ export function CampProvider({ children }: { children: ReactNode }) {
     const next = structuredClone(data);
     if (
       next.projects.some((p) =>
-        p.owner_id === actor.id && p.status !== 'rejected' && p.id !== input.id
+        p.owner_id === actor.id &&
+        p.status !== 'rejected' &&
+        p.source_type !== 'mentor_personal' &&
+        p.id !== input.id
       )
     ) {
       throw new Error(
@@ -243,6 +250,8 @@ export function CampProvider({ children }: { children: ReactNode }) {
       title: input.title.trim(),
       description: input.description.trim(),
       tech_stack: [...new Set(input.tech_stack.map((s) => s.trim()).filter(Boolean))],
+      thumbnail_url: input.thumbnail_url || '',
+      source_type: 'org_slot' as const,
       id: existing?.id ?? crypto.randomUUID(),
       owner_id: actor.id,
       github_repo_id: existing?.github_repo_id ?? Math.floor(Date.now() / 1000),
@@ -260,6 +269,145 @@ export function CampProvider({ children }: { children: ReactNode }) {
     else next.projects.push(project);
     if (!next.profiles.some((p) => p.id === actor.id)) next.profiles.push(actor);
     savePreview(next);
+  };
+  const addMentorProject = async (input: ProposalInput) => {
+    const actor = requireUser();
+    const repository = parseRepository(input.repo_url);
+    if (!input.title.trim() || input.description.trim().length < 40) {
+      throw new Error('Add a project name and a description of at least 40 characters.');
+    }
+    if (isLive) {
+      await api('add_mentor_project', { input });
+      return;
+    }
+    if (
+      role !== 'admin' &&
+      !(role === 'mentor' &&
+        data.mentors.some((m) => m.user_id === actor.id && m.domain_id === input.domain_id))
+    ) {
+      throw new Error('Only assigned mentors for this domain can add mentor repositories.');
+    }
+    if (repository.owner.toLowerCase() !== actor.username.toLowerCase()) {
+      throw new Error(
+        `In local preview, use https://github.com/${actor.username}/your-project.`,
+      );
+    }
+    const next = structuredClone(data);
+    if (next.projects.some((p) => p.repo_url.toLowerCase() === repository.url.toLowerCase())) {
+      throw new Error('That repository is already listed.');
+    }
+    next.projects.push({
+      ...input,
+      title: input.title.trim(),
+      description: input.description.trim(),
+      tech_stack: [...new Set(input.tech_stack.map((s) => s.trim()).filter(Boolean))],
+      thumbnail_url: input.thumbnail_url || '',
+      source_type: 'mentor_personal',
+      mentor_id: actor.id,
+      id: crypto.randomUUID(),
+      owner_id: actor.id,
+      github_repo_id: Math.floor(Date.now() / 1000),
+      github_owner_id: actor.github_id,
+      repo_owner: repository.owner,
+      repo_name: repository.name,
+      repo_url: repository.url,
+      status: 'approved',
+      created_at: new Date().toISOString(),
+      approved_at: new Date().toISOString(),
+      last_synced_at: null,
+      last_sync_error: null,
+    });
+    if (!next.profiles.some((p) => p.id === actor.id)) next.profiles.push(actor);
+    savePreview(next);
+  };
+  const provisionSlots = async (domain_id: DomainId, count: number) => {
+    requireAdmin();
+    if (isLive) {
+      await api('provision_slots', { domain_id, count });
+      return;
+    }
+    const next = structuredClone(data);
+    next.slots = next.slots || [];
+    for (let slotNumber = 1; slotNumber <= count; slotNumber++) {
+      if (next.slots.some((s) => s.domain_id === domain_id && s.slot_number === slotNumber)) {
+        continue;
+      }
+      next.slots.push({
+        id: crypto.randomUUID(),
+        domain_id,
+        slot_number: slotNumber,
+        repo_owner: 'open-source-code-camp',
+        repo_name: `${domain_id}-slot-${slotNumber}`,
+        repo_url: `https://github.com/open-source-code-camp/${domain_id}-slot-${slotNumber}`,
+        github_repo_id: Math.floor(Date.now() / 1000) + slotNumber,
+        status: 'open',
+        booked_project_id: null,
+        booked_by_user_id: null,
+        booked_by_github_id: null,
+        booked_by_login: '',
+        booked_pr_number: null,
+        booked_at: null,
+        maintainer_granted_at: null,
+        open_prs: [],
+      });
+    }
+    savePreview(next);
+  };
+  const bookSlotPr = async (slot_id: string, pr_number: number) => {
+    const actor = requireUser();
+    if (isLive) {
+      await api('book_slot_pr', { slot_id, pr_number });
+      return;
+    }
+    const next = structuredClone(data);
+    const slot = (next.slots || []).find((s) => s.id === slot_id);
+    if (!slot || slot.status === 'booked') throw new Error('This slot is already booked.');
+    const pr = (slot.open_prs || []).find((p) => p.number === pr_number);
+    if (!pr) throw new Error('Pull request not found on this slot.');
+    const winner = next.profiles.find((p) => p.username === pr.user_login);
+    const projectId = crypto.randomUUID();
+    next.projects.push({
+      id: projectId,
+      owner_id: winner?.id ?? null,
+      github_repo_id: slot.github_repo_id ?? Math.floor(Date.now() / 1000),
+      github_owner_id: winner?.github_id ?? 900999,
+      repo_owner: slot.repo_owner,
+      repo_name: slot.repo_name,
+      repo_url: slot.repo_url,
+      title: pr.parsed?.title || pr.title,
+      description: pr.parsed?.description ||
+        'Maintained open-source camp project booked via slot allocation PR.',
+      domain_id: slot.domain_id,
+      tech_stack: pr.parsed?.tech_stack || [],
+      help_needed: pr.parsed?.help_needed || 'Explore open issues on GitHub.',
+      deployment_url: '',
+      thumbnail_url: pr.parsed?.thumbnail_url || '',
+      source_type: 'org_slot',
+      slot_id: slot.id,
+      slot_number: slot.slot_number,
+      mentor_id: actor.id,
+      status: 'approved',
+      created_at: new Date().toISOString(),
+      approved_at: new Date().toISOString(),
+      last_synced_at: null,
+      last_sync_error: null,
+    });
+    slot.status = 'booked';
+    slot.booked_project_id = projectId;
+    slot.booked_by_user_id = winner?.id ?? null;
+    slot.booked_by_github_id = winner?.github_id ?? 900999;
+    slot.booked_by_login = pr.user_login;
+    slot.booked_pr_number = pr.number;
+    slot.booked_at = new Date().toISOString();
+    slot.maintainer_granted_at = new Date().toISOString();
+    slot.open_prs = (slot.open_prs || []).filter((item) => !item.is_slot_allocation);
+    savePreview(next);
+  };
+  const syncSlots = async (domain_id?: DomainId) => {
+    requireUser();
+    if (isLive) {
+      await api('sync_slots', domain_id ? { domain_id } : {});
+    }
   };
   const review = async (id: string, decision: ReviewDecision, feedback: string) => {
     const actor = requireUser();
@@ -289,7 +437,10 @@ export function CampProvider({ children }: { children: ReactNode }) {
         next.domains.find((d) => d.id === project.domain_id)!.capacity
     ) throw new Error('This domain is full. No slot was reserved.');
     project.status = decision;
-    if (decision === 'approved') project.approved_at = new Date().toISOString();
+    if (decision === 'approved') {
+      project.approved_at = new Date().toISOString();
+      project.mentor_id = project.mentor_id || actor.id;
+    }
     next.reviews.push({
       id: crypto.randomUUID(),
       project_id: id,
@@ -431,6 +582,10 @@ export function CampProvider({ children }: { children: ReactNode }) {
         },
         simulateMerge,
         submit,
+        addMentorProject,
+        provisionSlots,
+        bookSlotPr,
+        syncSlots,
         review,
         updateProject,
         setCapacity,

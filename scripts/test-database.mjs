@@ -26,6 +26,7 @@ const files = [
   ).sort().map((name) => `supabase/migrations/${name}`),
   'supabase/tests/camp.sql',
   'supabase/tests/read_models.sql',
+  'supabase/tests/org_slots.sql',
 ];
 for (const file of files) {
   try {

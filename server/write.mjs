@@ -1,3 +1,14 @@
+import {
+  closeCompetingSlotPullRequests,
+  createOrGetSlotRepo,
+  getPullRequest,
+  GitHubOrgError,
+  grantMaintainerAccess,
+  hasSlotAllocationLabel,
+  listSlotPullRequests,
+  mergePullRequest,
+  parseProposalFromPull,
+} from './github-org.mjs';
 import { parseRepository, safeExternalUrl } from './validation.mjs';
 
 export class WriteHttpError extends Error {
@@ -21,7 +32,7 @@ function uuid(value) {
     typeof value !== 'string' ||
     !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)
   ) {
-    throw new WriteHttpError(400, 'Choose a valid project or user.');
+    throw new WriteHttpError(400, 'Choose a valid project, slot, or user.');
   }
   return value;
 }
@@ -33,10 +44,10 @@ function domain(value) {
   return String(value);
 }
 
-function deployment(value) {
+function optionalHttpsUrl(value, label) {
   if (!value) return '';
-  const result = text(value, 'Deployment URL', 1, 500);
-  if (!safeExternalUrl(result)) throw new WriteHttpError(400, 'Deployment links must use HTTPS.');
+  const result = text(value, label, 1, 500);
+  if (!safeExternalUrl(result)) throw new WriteHttpError(400, `${label} must use HTTPS.`);
   return result;
 }
 
@@ -50,41 +61,17 @@ async function readJsonSafe(response) {
   }
 }
 
-export async function handleCampWrite({
-  config,
-  bearer,
-  rawBody,
-  fetchImpl = globalThis.fetch,
-  signal,
-}) {
-  if (!bearer) throw new WriteHttpError(401, 'Sign in with GitHub to continue.');
+export function createServiceClient(config, fetchImpl = globalThis.fetch, signal) {
   if (!config.serviceRoleKey) {
-    throw new WriteHttpError(
-      503,
-      'The camp write service is missing SUPABASE_SERVICE_ROLE_KEY.',
-    );
+    throw new WriteHttpError(503, 'The camp write service is missing SUPABASE_SERVICE_ROLE_KEY.');
   }
-  if (rawBody.length > MAX_WRITE_BODY_BYTES) {
-    throw new WriteHttpError(413, 'This request is too large.');
-  }
-
-  let body;
-  try {
-    body = JSON.parse(rawBody);
-  } catch {
-    throw new WriteHttpError(400, 'Send a valid JSON request.');
-  }
-  if (!body || typeof body !== 'object' || Array.isArray(body)) {
-    throw new WriteHttpError(400, 'Send a valid camp operation.');
-  }
-
   const serviceHeaders = {
     apikey: config.serviceRoleKey,
     Authorization: `Bearer ${config.serviceRoleKey}`,
     'Content-Type': 'application/json',
   };
 
-  async function serviceRpc(name, parameters) {
+  async function rpc(name, parameters) {
     const response = await fetchImpl(`${config.url}/rest/v1/rpc/${encodeURIComponent(name)}`, {
       method: 'POST',
       headers: serviceHeaders,
@@ -98,7 +85,7 @@ export async function handleCampWrite({
       if (code === '23505') {
         throw new WriteHttpError(
           409,
-          'This repository is already registered, or you already have an active project.',
+          'This repository or slot is already registered, or you already have an active slot.',
         );
       }
       if (
@@ -109,16 +96,223 @@ export async function handleCampWrite({
       if (code === '23503') {
         throw new WriteHttpError(
           400,
-          'The selected project, domain, or registered user no longer exists.',
+          'The selected project, domain, slot, or registered user no longer exists.',
         );
       }
       if (code === 'P0001') {
-        throw new WriteHttpError(message.startsWith('Too many') ? 429 : 400, message);
+        throw new WriteHttpError(
+          message.startsWith('Too many') ? 429 : message.includes('already booked') ? 409 : 400,
+          message,
+        );
       }
       console.error('Camp operation failed', name, code || response.status);
       throw new WriteHttpError(500, 'The camp could not save this change. Please retry.');
     }
     return data;
+  }
+
+  async function rest(path, init = {}) {
+    const response = await fetchImpl(`${config.url}/rest/v1/${path}`, {
+      ...init,
+      headers: { ...serviceHeaders, ...(init.headers || {}) },
+      signal: signal ?? AbortSignal.timeout(10_000),
+    });
+    const data = await readJsonSafe(response);
+    if (!response.ok) {
+      throw new WriteHttpError(
+        response.status >= 500 ? 502 : response.status,
+        typeof data?.message === 'string' ? data.message : 'Database request failed.',
+      );
+    }
+    return data;
+  }
+
+  return { rpc, rest, serviceHeaders };
+}
+
+export async function finalizeSlotBooking({
+  config,
+  service,
+  slot,
+  pull,
+  actorId = null,
+  mentorId = null,
+  overrides = {},
+  fetchImpl = globalThis.fetch,
+  signal,
+}) {
+  const token = config.githubOrgToken || config.githubReadToken;
+  const parsed = parseProposalFromPull(pull, slot.repo_name);
+  const authorGithubId = Number(pull?.user?.id);
+  const authorLogin = String(pull?.user?.login || '');
+  if (!Number.isSafeInteger(authorGithubId) || authorGithubId <= 0 || !authorLogin) {
+    throw new WriteHttpError(400, 'Pull request author GitHub identity is missing.');
+  }
+
+  let resolvedMentorId = mentorId || actorId;
+  if (!resolvedMentorId && pull?.merged_by?.id) {
+    const matches = await service.rest(
+      `profiles?select=id&github_id=eq.${encodeURIComponent(String(pull.merged_by.id))}&limit=1`,
+    ).catch(() => []);
+    if (Array.isArray(matches) && matches[0]?.id) {
+      resolvedMentorId = matches[0].id;
+    }
+  }
+
+  const projectId = await service.rpc('book_domain_slot', {
+    p_slot_id: slot.id,
+    p_pr_number: pull.number,
+    p_author_github_id: authorGithubId,
+    p_author_login: authorLogin,
+    p_title: overrides.title || parsed.title,
+    p_description: overrides.description || parsed.description,
+    p_tech_stack: Array.isArray(overrides.tech_stack) ? overrides.tech_stack : parsed.tech_stack,
+    p_help_needed: overrides.help_needed || parsed.help_needed,
+    p_thumbnail_url: overrides.thumbnail_url ?? parsed.thumbnail_url,
+    p_merged_at: pull.merged_at || new Date().toISOString(),
+    p_mentor_id: resolvedMentorId,
+    p_actor: actorId,
+  });
+
+  const granted = await grantMaintainerAccess({
+    owner: slot.repo_owner,
+    repo: slot.repo_name,
+    username: authorLogin,
+    token: config.githubOrgToken,
+    fetchImpl,
+    signal,
+  }).catch(() => false);
+
+  if (granted) {
+    await service.rpc('mark_slot_maintainer_granted', {
+      p_slot_id: slot.id,
+      p_granted_at: new Date().toISOString(),
+    }).catch(() => {});
+  }
+
+  const closedPrs = await closeCompetingSlotPullRequests({
+    owner: slot.repo_owner,
+    repo: slot.repo_name,
+    winningPrNumber: pull.number,
+    winnerLogin: authorLogin,
+    token: config.githubOrgToken || token,
+    fetchImpl,
+    signal,
+  }).catch(() => []);
+
+  return {
+    project_id: projectId,
+    slot_id: slot.id,
+    pr_number: pull.number,
+    maintainer_login: authorLogin,
+    maintainer_granted: granted,
+    closed_competing_prs: closedPrs,
+  };
+}
+
+export async function reconcileOpenSlots({
+  config,
+  service,
+  domainFilter = null,
+  actorId = null,
+  fetchImpl = globalThis.fetch,
+  signal,
+}) {
+  const token = config.githubOrgToken || config.githubReadToken;
+  const query = domainFilter
+    ? `domain_slots?select=*&status=eq.open&domain_id=eq.${encodeURIComponent(domainFilter)}&order=domain_id,slot_number`
+    : 'domain_slots?select=*&status=eq.open&order=domain_id,slot_number';
+  const openSlots = await service.rest(query);
+  const booked = [];
+
+  for (const slot of Array.isArray(openSlots) ? openSlots : []) {
+    const closedPulls = await listSlotPullRequests({
+      owner: slot.repo_owner,
+      repo: slot.repo_name,
+      token,
+      state: 'closed',
+      fetchImpl,
+      signal,
+    });
+    const mergedSlotPrs = closedPulls
+      .filter((pr) => pr.merged_at && hasSlotAllocationLabel(pr))
+      .sort((a, b) =>
+        String(a.merged_at).localeCompare(String(b.merged_at)) || a.number - b.number
+      );
+    if (mergedSlotPrs.length > 0) {
+      const winner = await getPullRequest({
+        owner: slot.repo_owner,
+        repo: slot.repo_name,
+        prNumber: mergedSlotPrs[0].number,
+        token,
+        fetchImpl,
+        signal,
+      }).catch(() => mergedSlotPrs[0]);
+      try {
+        const result = await finalizeSlotBooking({
+          config,
+          service,
+          slot,
+          pull: winner,
+          actorId,
+          fetchImpl,
+          signal,
+        });
+        booked.push(result);
+      } catch {
+        /* Slot may have been booked concurrently by a webhook or another mentor. */
+      }
+    }
+  }
+
+  // Retry collaborator grant on any booked slots where maintain permission is pending.
+  if (config.githubOrgToken) {
+    const pendingGrant = await service.rest(
+      'domain_slots?select=*&status=eq.booked&maintainer_granted_at=is.null',
+    ).catch(() => []);
+    for (const slot of Array.isArray(pendingGrant) ? pendingGrant : []) {
+      if (!slot.booked_by_login) continue;
+      const granted = await grantMaintainerAccess({
+        owner: slot.repo_owner,
+        repo: slot.repo_name,
+        username: slot.booked_by_login,
+        token: config.githubOrgToken,
+        fetchImpl,
+        signal,
+      }).catch(() => false);
+      if (granted) {
+        await service.rpc('mark_slot_maintainer_granted', {
+          p_slot_id: slot.id,
+          p_granted_at: new Date().toISOString(),
+        }).catch(() => {});
+      }
+    }
+  }
+
+  return booked;
+}
+
+export async function handleCampWrite({
+  config,
+  bearer,
+  rawBody,
+  fetchImpl = globalThis.fetch,
+  signal,
+}) {
+  if (!bearer) throw new WriteHttpError(401, 'Sign in with GitHub to continue.');
+  const service = createServiceClient(config, fetchImpl, signal);
+  if (rawBody.length > MAX_WRITE_BODY_BYTES) {
+    throw new WriteHttpError(413, 'This request is too large.');
+  }
+
+  let body;
+  try {
+    body = JSON.parse(rawBody);
+  } catch {
+    throw new WriteHttpError(400, 'Send a valid JSON request.');
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    throw new WriteHttpError(400, 'Send a valid camp operation.');
   }
 
   const authRes = await fetchImpl(`${config.url}/auth/v1/user`, {
@@ -146,105 +340,245 @@ export async function handleCampWrite({
   }
 
   const actor = authUser.id;
-  const profileRes = await fetchImpl(
-    `${config.url}/rest/v1/profiles?select=github_id&id=eq.${encodeURIComponent(actor)}&limit=1`,
-    {
-      method: 'GET',
-      headers: serviceHeaders,
-      signal: signal ?? AbortSignal.timeout(10_000),
-    },
+  const profiles = await service.rest(
+    `profiles?select=github_id,username&id=eq.${encodeURIComponent(actor)}&limit=1`,
   );
-  const profiles = await readJsonSafe(profileRes);
   const profile = Array.isArray(profiles) ? profiles[0] ?? null : profiles;
-  if (!profileRes.ok || !profile || String(profile.github_id) !== githubId) {
+  if (!profile || String(profile.github_id) !== githubId) {
     throw new WriteHttpError(
       403,
       'Your GitHub profile is not ready. Contact the camp administrator.',
     );
   }
 
-  await serviceRpc('check_api_rate_limit', { p_actor: actor });
+  await service.rpc('check_api_rate_limit', { p_actor: actor });
+
+  const githubToken = config.githubOrgToken || config.githubReadToken;
+
+  async function verifyPersonalGitHubRepo(repoUrl) {
+    let repository;
+    try {
+      repository = parseRepository(text(repoUrl, 'Repository URL', 1, 300));
+    } catch (error) {
+      throw new WriteHttpError(400, error instanceof Error ? error.message : 'Invalid repository URL.');
+    }
+    const response = await fetchImpl(
+      `https://api.github.com/repos/${repository.owner}/${repository.name}`,
+      {
+        headers: {
+          Accept: 'application/vnd.github+json',
+          'X-GitHub-Api-Version': '2022-11-28',
+          'User-Agent': 'OpenSourceCodeCamp',
+          ...(githubToken ? { Authorization: `Bearer ${githubToken}` } : {}),
+        },
+        signal: signal ?? AbortSignal.timeout(10_000),
+      },
+    );
+    if (response.status === 404) {
+      throw new WriteHttpError(
+        400,
+        'Repository not found. Make sure it is public and the URL is correct.',
+      );
+    }
+    if (response.status === 403 || response.status === 429) {
+      throw new WriteHttpError(
+        503,
+        'GitHub verification is temporarily rate limited. Please try again later.',
+      );
+    }
+    if (!response.ok) {
+      throw new WriteHttpError(503, 'GitHub verification is unavailable. Please retry shortly.');
+    }
+    const repo = await response.json();
+    if (
+      repo.private || repo.archived || repo.disabled || repo.owner?.type !== 'User' ||
+      String(repo.owner?.id ?? '') !== githubId
+    ) {
+      throw new WriteHttpError(
+        400,
+        'Use an active public repository owned by your personal GitHub account.',
+      );
+    }
+    return repo;
+  }
+
+  function cleanProjectInput(input) {
+    if (!input || typeof input !== 'object') {
+      throw new WriteHttpError(400, 'Add your project details.');
+    }
+    if (!Array.isArray(input.tech_stack) || input.tech_stack.length > 10) {
+      throw new WriteHttpError(400, 'Add up to ten technologies.');
+    }
+    return {
+      id: input.id ? uuid(input.id) : undefined,
+      title: text(input.title, 'Project name', 3, 100),
+      description: text(input.description, 'Description', 40, 3000),
+      domain_id: domain(input.domain_id),
+      tech_stack: [
+        ...new Set(
+          input.tech_stack
+            .filter((s) => typeof s === 'string' && s.trim())
+            .map((s) => text(s, 'Technology', 1, 30)),
+        ),
+      ],
+      help_needed: text(input.help_needed, 'Contribution opportunities', 1, 1000),
+      deployment_url: optionalHttpsUrl(input.deployment_url, 'Deployment URL'),
+      thumbnail_url: optionalHttpsUrl(input.thumbnail_url, 'Thumbnail URL'),
+    };
+  }
 
   switch (body.action) {
     case 'submit_project': {
-      const input = body.input;
-      if (!input || typeof input !== 'object') {
-        throw new WriteHttpError(400, 'Add your project details.');
-      }
-      let repository;
-      try {
-        repository = parseRepository(text(input.repo_url, 'Repository URL', 1, 300));
-      } catch (error) {
-        throw new WriteHttpError(400, error instanceof Error ? error.message : 'Invalid repository URL.');
-      }
-      if (!Array.isArray(input.tech_stack) || input.tech_stack.length > 10) {
-        throw new WriteHttpError(400, 'Add up to ten technologies.');
-      }
-      const clean = {
-        id: input.id ? uuid(input.id) : undefined,
-        title: text(input.title, 'Project name', 3, 100),
-        description: text(input.description, 'Description', 40, 3000),
-        domain_id: domain(input.domain_id),
-        tech_stack: [
-          ...new Set(
-            input.tech_stack
-              .filter((s) => typeof s === 'string' && s.trim())
-              .map((s) => text(s, 'Technology', 1, 30)),
-          ),
-        ],
-        help_needed: text(input.help_needed, 'Contribution opportunities', 1, 1000),
-        deployment_url: deployment(input.deployment_url),
-      };
-
-      const response = await fetchImpl(
-        `https://api.github.com/repos/${repository.owner}/${repository.name}`,
-        {
-          headers: {
-            Accept: 'application/vnd.github+json',
-            'X-GitHub-Api-Version': '2022-11-28',
-            'User-Agent': 'OpenSourceCodeCamp',
-            ...(config.githubReadToken ? { Authorization: `Bearer ${config.githubReadToken}` } : {}),
-          },
-          signal: signal ?? AbortSignal.timeout(10_000),
-        },
-      );
-      if (response.status === 404) {
-        throw new WriteHttpError(
-          400,
-          'Repository not found. Make sure it is public and the URL is correct.',
-        );
-      }
-      if (response.status === 403 || response.status === 429) {
-        throw new WriteHttpError(
-          503,
-          'GitHub verification is temporarily rate limited. Please try again later.',
-        );
-      }
-      if (!response.ok) {
-        throw new WriteHttpError(503, 'GitHub verification is unavailable. Please retry shortly.');
-      }
-      const repo = await response.json();
-      if (
-        repo.private || repo.archived || repo.disabled || repo.owner?.type !== 'User' ||
-        String(repo.owner?.id ?? '') !== githubId
-      ) {
-        throw new WriteHttpError(
-          400,
-          'Use an active public repository owned by your personal GitHub account.',
-        );
-      }
-      const id = await serviceRpc('submit_proposal', {
+      const clean = cleanProjectInput(body.input);
+      const repo = await verifyPersonalGitHubRepo(body.input.repo_url);
+      const id = await service.rpc('submit_proposal', {
         p_actor: actor,
         p_input: clean,
         p_repository: repo,
       });
       return { project_id: id };
     }
+    case 'add_mentor_project': {
+      const clean = cleanProjectInput(body.input);
+      const repo = await verifyPersonalGitHubRepo(body.input.repo_url);
+      const id = await service.rpc('add_mentor_project', {
+        p_actor: actor,
+        p_input: clean,
+        p_repository: repo,
+      });
+      return { project_id: id };
+    }
+    case 'provision_slots': {
+      const domainId = domain(body.domain_id);
+      const count = Number(body.count);
+      if (!Number.isInteger(count) || count < 1 || count > 50) {
+        throw new WriteHttpError(400, 'Choose between 1 and 50 slots to provision.');
+      }
+      const roles = await service.rest(
+        `user_roles?select=role&user_id=eq.${encodeURIComponent(actor)}&role=eq.admin`,
+      );
+      if (!Array.isArray(roles) || roles.length === 0) {
+        throw new WriteHttpError(403, 'Administrator access required.');
+      }
+      const provisioned = [];
+      for (let slotNumber = 1; slotNumber <= count; slotNumber++) {
+        try {
+          const repo = await createOrGetSlotRepo({
+            org: config.githubOrg,
+            token: config.githubOrgToken,
+            domainId,
+            slotNumber,
+            fetchImpl,
+            signal,
+          });
+          const slotId = await service.rpc('provision_domain_slot', {
+            p_actor: actor,
+            p_domain: domainId,
+            p_slot_number: slotNumber,
+            p_repo_owner: repo.owner,
+            p_repo_name: repo.name,
+            p_repo_url: repo.html_url,
+            p_github_repo_id: repo.id,
+          });
+          provisioned.push({ id: slotId, slot_number: slotNumber, repo_url: repo.html_url });
+        } catch (error) {
+          if (error instanceof GitHubOrgError) {
+            throw new WriteHttpError(error.status, error.message);
+          }
+          throw error;
+        }
+      }
+      return { slots: provisioned };
+    }
+    case 'book_slot_pr': {
+      const slotId = uuid(body.slot_id);
+      const prNumber = Number(body.pr_number);
+      if (!Number.isInteger(prNumber) || prNumber < 1) {
+        throw new WriteHttpError(400, 'Choose a valid pull request number.');
+      }
+      const slotRows = await service.rest(`domain_slots?select=*&id=eq.${encodeURIComponent(slotId)}&limit=1`);
+      const slot = Array.isArray(slotRows) ? slotRows[0] : null;
+      if (!slot) throw new WriteHttpError(404, 'Slot not found.');
+      if (slot.status === 'booked') throw new WriteHttpError(409, 'This slot is already booked.');
+
+      const [roles, mentorRows] = await Promise.all([
+        service.rest(`user_roles?select=role&user_id=eq.${encodeURIComponent(actor)}&role=eq.admin`),
+        service.rest(
+          `domain_mentors?select=domain_id&user_id=eq.${encodeURIComponent(actor)}&domain_id=eq.${encodeURIComponent(slot.domain_id)}`,
+        ),
+      ]);
+      const isAuthorized = (Array.isArray(roles) && roles.length > 0) ||
+        (Array.isArray(mentorRows) && mentorRows.length > 0);
+      if (!isAuthorized) {
+        throw new WriteHttpError(403, 'You are not assigned to review this domain.');
+      }
+
+      let pull;
+      try {
+        pull = await getPullRequest({
+          owner: slot.repo_owner,
+          repo: slot.repo_name,
+          prNumber,
+          token: githubToken,
+          fetchImpl,
+          signal,
+        });
+        if (!pull.merged_at) {
+          if (pull.state !== 'open') {
+            throw new WriteHttpError(400, 'This pull request is closed and cannot be merged.');
+          }
+          await mergePullRequest({
+            owner: slot.repo_owner,
+            repo: slot.repo_name,
+            prNumber,
+            commitTitle: `Book ${slot.repo_name} via PR #${prNumber}`,
+            token: config.githubOrgToken,
+            fetchImpl,
+            signal,
+          });
+          pull = await getPullRequest({
+            owner: slot.repo_owner,
+            repo: slot.repo_name,
+            prNumber,
+            token: githubToken,
+            fetchImpl,
+            signal,
+          }).catch(() => ({ ...pull, merged_at: new Date().toISOString() }));
+        }
+      } catch (error) {
+        if (error instanceof GitHubOrgError) throw new WriteHttpError(error.status, error.message);
+        throw error;
+      }
+
+      return await finalizeSlotBooking({
+        config,
+        service,
+        slot,
+        pull,
+        actorId: actor,
+        mentorId: actor,
+        overrides: body.overrides && typeof body.overrides === 'object' ? body.overrides : {},
+        fetchImpl,
+        signal,
+      });
+    }
+    case 'sync_slots': {
+      const domainId = body.domain_id ? domain(body.domain_id) : null;
+      const booked = await reconcileOpenSlots({
+        config,
+        service,
+        domainFilter: domainId,
+        actorId: actor,
+        fetchImpl,
+        signal,
+      });
+      return { booked };
+    }
     case 'review_project': {
       if (!['approved', 'rejected', 'changes_requested'].includes(body.decision)) {
         throw new WriteHttpError(400, 'Choose a valid review decision.');
       }
-      await serviceRpc('review_proposal', {
+      await service.rpc('review_proposal', {
         p_actor: actor,
         p_project: uuid(body.project_id),
         p_decision: body.decision,
@@ -258,11 +592,11 @@ export async function handleCampWrite({
       return { success: true };
     }
     case 'update_project': {
-      await serviceRpc('edit_approved_project', {
+      await service.rpc('edit_approved_project', {
         p_actor: actor,
         p_project: uuid(body.project_id),
         p_description: text(body.description, 'Description', 40, 3000),
-        p_deployment_url: deployment(body.deployment_url),
+        p_deployment_url: optionalHttpsUrl(body.deployment_url, 'Deployment URL'),
       });
       return { success: true };
     }
@@ -270,7 +604,7 @@ export async function handleCampWrite({
       if (!Number.isInteger(body.capacity) || body.capacity < 0 || body.capacity > 1000) {
         throw new WriteHttpError(400, 'Capacity must be a whole number between 0 and 1,000.');
       }
-      await serviceRpc('set_domain_capacity', {
+      await service.rpc('set_domain_capacity', {
         p_actor: actor,
         p_domain: domain(body.domain_id),
         p_capacity: body.capacity,
@@ -278,7 +612,7 @@ export async function handleCampWrite({
       return { success: true };
     }
     case 'assign_mentor': {
-      await serviceRpc('assign_domain_mentor', {
+      await service.rpc('assign_domain_mentor', {
         p_actor: actor,
         p_user: uuid(body.user_id),
         p_domain: domain(body.domain_id),
@@ -299,7 +633,7 @@ export async function handleCampWrite({
       ) {
         throw new WriteHttpError(400, 'Choose valid camp dates and a registration setting.');
       }
-      await serviceRpc('change_camp_settings', {
+      await service.rpc('change_camp_settings', {
         p_actor: actor,
         p_settings: {
           starts_at: settings.starts_at,

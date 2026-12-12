@@ -22,10 +22,10 @@ import {
   Pagination,
   ProjectCard,
   ProjectRepoStats,
+  ProjectThumbnail,
   ReadError,
   Status,
 } from '../components/UI';
-import { World } from '../components/World';
 import { formatDate, safeExternalUrl } from '../lib/rules';
 import { useCampRead } from '../lib/use-camp-read';
 import { useDebouncedSearch } from '../lib/use-debounced-search';
@@ -44,6 +44,10 @@ export function Projects() {
     p_technology: tech || null,
     p_page: page,
   });
+  const home = useCampRead('get_home_summary');
+  const openSlots = (home.data?.slots || []).filter((slot) =>
+    slot.status === 'open' && (domain === 'all' || slot.domain_id === domain)
+  );
   const results = read.data?.items || [];
   const allTechnologies = read.data?.technologies ||
     [...new Set(results.flatMap((p) => p.tech_stack))];
@@ -134,6 +138,35 @@ export function Projects() {
       <p className='result-count'>
         {read.data?.total ?? '—'} projects to explore
       </p>
+      {openSlots.length > 0 && (
+        <section className='panel open-slots-strip' aria-label='Open project slots'>
+          <div className='panel-title'>
+            <h2>Open maintainer slots</h2>
+            <span className='sync-note'>
+              First merged <code>slot-allocation</code> PR becomes the maintainer
+            </span>
+          </div>
+          <div className='open-slots-grid'>
+            {openSlots.map((slot) => (
+              <div className='slot-chip' key={slot.id}>
+                <strong>
+                  {slot.repo_name} (Slot #{slot.slot_number})
+                </strong>
+                <span className='sync-note'>
+                  {data.domains.find((d) => d.id === slot.domain_id)?.name}
+                </span>
+                {preview
+                  ? <span className='sync-note'>Open on GitHub (preview)</span>
+                  : (
+                    <External href={slot.repo_url} className='text-link'>
+                      Open proposal PR on GitHub
+                    </External>
+                  )}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
       {read.error
         ? <ReadError message={read.error} retry={read.reload} />
         : read.loading
@@ -188,6 +221,8 @@ export function ProjectDetails() {
   const domain = data.domains.find((d) => d.id === project.domain_id)!;
   const contributions = read.data?.contributions || [];
   const deployment = safeExternalUrl(project.deployment_url);
+  const maintainer = project.owner_display_name || project.owner_username || project.repo_owner;
+  const mentor = project.mentor_display_name || project.mentor_username;
   return (
     <div className='container page'>
       <Link to='/projects' className='breadcrumb'>Projects / {domain.name}</Link>
@@ -196,6 +231,11 @@ export function ProjectDetails() {
           <span className={`domain-label ${domain.id}`}>
             <DomainIcon id={domain.id} size={16} />
             {domain.biome}
+            {project.source_type === 'mentor_personal'
+              ? ' · Mentor repository'
+              : project.slot_number
+              ? ` · Slot #${project.slot_number}`
+              : ''}
           </span>
           <h1>{project.title}</h1>
           <div className='owner-line'>
@@ -203,9 +243,23 @@ export function ProjectDetails() {
               username={project.owner_username || project.repo_owner}
               avatarUrl={project.owner_avatar_url}
             />
-            <Link to={`/contributors/${project.owner_username || project.repo_owner}`}>
-              {project.owner_username || project.repo_owner}
-            </Link>
+            <span>
+              Maintainer:{' '}
+              <Link to={`/contributors/${project.owner_username || project.repo_owner}`}>
+                {maintainer}
+              </Link>
+            </span>
+            {mentor && (
+              <>
+                <span>·</span>
+                <span>
+                  Mentor:{' '}
+                  <Link to={`/contributors/${project.mentor_username}`}>
+                    {mentor}
+                  </Link>
+                </span>
+              </>
+            )}
             <span>·</span>
             <Status value={project.status} />
           </div>
@@ -283,7 +337,7 @@ export function ProjectDetails() {
         </div>
         <aside>
           <div className={`detail-art ${domain.id}`}>
-            <World biome={domain.id} compact />
+            <ProjectThumbnail project={project} />
           </div>
           <div className='panel project-stats'>
             <ProjectRepoStats project={project} />

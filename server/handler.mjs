@@ -1,6 +1,20 @@
+import { contributionFromPull } from '../scripts/sync-lib.mjs';
 import { createCache } from './cache.mjs';
 import { clampPage, clampPageSize, filterLeaderboardCatalog, filterProjectCatalog } from './filter.mjs';
-import { handleCampWrite, WriteHttpError } from './write.mjs';
+import {
+  getPullRequest,
+  hasSlotAllocationLabel,
+  listSlotPullRequests,
+  parseProposalFromPull,
+  searchUserPullRequests,
+  verifyWebhookSignature,
+} from './github-org.mjs';
+import {
+  createServiceClient,
+  finalizeSlotBooking,
+  handleCampWrite,
+  WriteHttpError,
+} from './write.mjs';
 
 const PUBLIC_RPCS = new Set([
   'get_home_summary',
@@ -16,6 +30,7 @@ const PRIVATE_RPCS = new Set([
 ]);
 const CATALOG_MAX_ITEMS = 500;
 const MAX_BODY_BYTES = 24_576;
+const MAX_WEBHOOK_BYTES = 262_144;
 
 class BackendError extends Error {
   constructor(status, message, code = '') {
@@ -36,6 +51,9 @@ function parseSupabaseConfig(env = {}) {
   const anonKey = String(env.SUPABASE_ANON_KEY || env.VITE_SUPABASE_ANON_KEY || '').trim();
   const serviceRoleKey = String(env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
   const githubReadToken = String(env.GITHUB_READ_TOKEN || '').trim();
+  const githubOrg = String(env.GITHUB_ORG || 'open-source-code-camp').trim();
+  const githubOrgToken = String(env.GITHUB_ORG_TOKEN || '').trim();
+  const githubWebhookSecret = String(env.GITHUB_WEBHOOK_SECRET || '').trim();
   const rawOrigins = env.FRONTEND_URLS !== undefined
     ? String(env.FRONTEND_URLS)
     : 'http://localhost:5173,http://127.0.0.1:5173';
@@ -43,7 +61,16 @@ function parseSupabaseConfig(env = {}) {
     .split(',')
     .map((value) => value.trim())
     .filter(Boolean);
-  return { url, anonKey, serviceRoleKey, githubReadToken, frontendUrls };
+  return {
+    url,
+    anonKey,
+    serviceRoleKey,
+    githubReadToken,
+    githubOrg,
+    githubOrgToken,
+    githubWebhookSecret,
+    frontendUrls,
+  };
 }
 
 function parseArgsFromRequest(url, bodyArgs) {
@@ -557,6 +584,251 @@ export function createCampHandler({
     throw new BackendError(404, 'Unknown read model.');
   }
 
+  async function enrichReviewProposals(config, payload, force, signal) {
+    const slots = Array.isArray(payload?.slots) ? payload.slots : [];
+    if (!slots.length) return payload;
+    const token = config.githubOrgToken || config.githubReadToken;
+    const enrichedSlots = await Promise.all(
+      slots.map(async (slot) => {
+        if (slot.status !== 'open') return { ...slot, open_prs: [] };
+        const result = await cache.getOrLoad(
+          `slot-prs:${slot.id}`,
+          async () => {
+            const pulls = await listSlotPullRequests({
+              owner: slot.repo_owner,
+              repo: slot.repo_name,
+              token,
+              state: 'open',
+              fetchImpl,
+              signal,
+            });
+            return pulls.map((pr) => ({
+              number: pr.number,
+              title: pr.title,
+              html_url: pr.html_url,
+              created_at: pr.created_at,
+              updated_at: pr.updated_at,
+              user_login: pr.user?.login || '',
+              user_avatar: pr.user?.avatar_url || '',
+              is_slot_allocation: hasSlotAllocationLabel(pr),
+              parsed: parseProposalFromPull(pr, slot.repo_name),
+            }));
+          },
+          { ttlMs: 20_000, staleTtlMs: 60_000, tags: ['public', 'slots'], force },
+        ).catch(() => ({ value: [] }));
+        return { ...slot, open_prs: result.value || [] };
+      }),
+    );
+    return { ...payload, slots: enrichedSlots };
+  }
+
+  async function syncUserGitHubProgress(config, dashboard, force, signal) {
+    const githubId = Number(dashboard?.summary?.github_id);
+    const username = String(dashboard?.summary?.username || '').trim();
+    if (!config.serviceRoleKey || !username || !Number.isSafeInteger(githubId) || githubId <= 0) {
+      return { syncedAny: false, open_slot_prs: [], open_contributions: [] };
+    }
+    const token = config.githubOrgToken || config.githubReadToken;
+    const key = `user-gh-progress:${githubId}`;
+    const cached = await cache.getOrLoad(
+      key,
+      async () => {
+        const service = createServiceClient(config, fetchImpl, signal);
+        const [approvedProjects, openSlots, settingsRows, openItems, mergedItems] = await Promise
+          .all([
+            service.rest(
+              'projects?select=id,title,domain_id,github_repo_id,repo_owner,repo_name,approved_at,slot_id&status=eq.approved',
+            ).catch(() => []),
+            service.rest(
+              'domain_slots?select=id,domain_id,slot_number,repo_owner,repo_name,repo_url,github_repo_id,status&status=eq.open',
+            ).catch(() => []),
+            service.rest('camp_settings?select=starts_at,ends_at&limit=1').catch(() => []),
+            searchUserPullRequests({ username, isMerged: false, token, fetchImpl, signal }),
+            searchUserPullRequests({ username, isMerged: true, token, fetchImpl, signal }),
+          ]);
+
+        const settings = Array.isArray(settingsRows) ? settingsRows[0] : settingsRows;
+        const repoKey = (owner, name) => `${String(owner).toLowerCase()}/${String(name).toLowerCase()}`;
+        const repoFullFromApiUrl = (apiUrl) => {
+          const match = String(apiUrl || '').match(/\/repos\/([^/]+\/[^/]+)$/);
+          return match ? match[1].toLowerCase() : '';
+        };
+
+        const projectByRepo = new Map(
+          (Array.isArray(approvedProjects) ? approvedProjects : []).map((p) => [
+            repoKey(p.repo_owner, p.repo_name),
+            p,
+          ]),
+        );
+        const openSlotByRepo = new Map(
+          (Array.isArray(openSlots) ? openSlots : []).map((s) => [
+            repoKey(s.repo_owner, s.repo_name),
+            s,
+          ]),
+        );
+
+        const open_slot_prs = [];
+        const open_contributions = [];
+        for (const item of openItems) {
+          const full = repoFullFromApiUrl(item.repository_url);
+          if (!full) continue;
+          const slot = openSlotByRepo.get(full);
+          if (slot) {
+            open_slot_prs.push({
+              slot_id: slot.id,
+              domain_id: slot.domain_id,
+              slot_number: slot.slot_number,
+              repo_name: slot.repo_name,
+              pr_number: item.number,
+              title: item.title,
+              html_url: item.html_url,
+              created_at: item.created_at,
+              is_slot_allocation: hasSlotAllocationLabel(item),
+            });
+            continue;
+          }
+          const project = projectByRepo.get(full);
+          if (project) {
+            open_contributions.push({
+              project_id: project.id,
+              project_title: project.title,
+              domain_id: project.domain_id,
+              pr_number: item.number,
+              title: item.title,
+              html_url: item.html_url,
+              created_at: item.created_at,
+            });
+          }
+        }
+
+        let syncedAny = false;
+        const rowsToUpsert = [];
+        for (const item of mergedItems) {
+          const full = repoFullFromApiUrl(item.repository_url);
+          if (!full) continue;
+          const openSlot = openSlotByRepo.get(full);
+          if (openSlot && hasSlotAllocationLabel(item)) {
+            const [owner, repo] = full.split('/');
+            const fullPull = await getPullRequest({
+              owner,
+              repo,
+              prNumber: item.number,
+              token,
+              fetchImpl,
+              signal,
+            }).catch(() => null);
+            if (fullPull?.merged_at && Number(fullPull.user?.id) === githubId) {
+              await finalizeSlotBooking({
+                config,
+                service,
+                slot: openSlot,
+                pull: fullPull,
+                fetchImpl,
+                signal,
+              }).then(() => {
+                syncedAny = true;
+              }).catch(() => {});
+            }
+            continue;
+          }
+
+          const project = projectByRepo.get(full);
+          if (!project || !settings) continue;
+          const [owner, repo] = full.split('/');
+          const fullPull = await getPullRequest({
+            owner,
+            repo,
+            prNumber: item.number,
+            token,
+            fetchImpl,
+            signal,
+          }).catch(() => null);
+          if (!fullPull) continue;
+          try {
+            const row = contributionFromPull(fullPull, project, settings);
+            if (row && row.github_user_id === githubId) rowsToUpsert.push(row);
+          } catch {
+            /* Skip PRs that fail verification checks. */
+          }
+        }
+
+        if (rowsToUpsert.length > 0) {
+          await service.rest('pull_requests?on_conflict=github_repo_id,pr_number', {
+            method: 'POST',
+            headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+            body: JSON.stringify(rowsToUpsert),
+          }).then(() => {
+            syncedAny = true;
+          }).catch(() => {});
+        }
+
+        return { open_slot_prs, open_contributions, syncedAny };
+      },
+      { ttlMs: 60_000, staleTtlMs: 0, tags: ['user-progress'], force },
+    ).catch(() => ({ value: { open_slot_prs: [], open_contributions: [], syncedAny: false } }));
+
+    const progress = cached.value || { open_slot_prs: [], open_contributions: [], syncedAny: false };
+    return progress;
+  }
+
+  async function handleGitHubWebhook(config, request, rawBody) {
+    if (!config.githubWebhookSecret) {
+      throw new BackendError(503, 'GITHUB_WEBHOOK_SECRET is not configured.');
+    }
+    const sig = request.headers.get('x-hub-signature-256') || '';
+    if (!verifyWebhookSignature(rawBody, sig, config.githubWebhookSecret)) {
+      throw new BackendError(401, 'Invalid GitHub webhook signature.');
+    }
+    const event = request.headers.get('x-github-event') || '';
+    if (event !== 'pull_request') {
+      return { ok: true, ignored: true };
+    }
+    let payload;
+    try {
+      payload = JSON.parse(rawBody);
+    } catch {
+      throw new BackendError(400, 'Invalid JSON webhook payload.');
+    }
+    const pr = payload?.pull_request;
+    const repo = payload?.repository;
+    if (
+      payload?.action !== 'closed' || !pr?.merged || !hasSlotAllocationLabel(pr) || !repo
+    ) {
+      return { ok: true, ignored: true };
+    }
+
+    const service = createServiceClient(config, fetchImpl, request.signal);
+    const repoId = Number(repo.id);
+    const matches = Number.isSafeInteger(repoId) && repoId > 0
+      ? await service.rest(`domain_slots?select=*&github_repo_id=eq.${repoId}&limit=1`)
+      : await service.rest(
+        `domain_slots?select=*&repo_owner=eq.${encodeURIComponent(String(repo.owner?.login || ''))}&repo_name=eq.${encodeURIComponent(String(repo.name || ''))}&limit=1`,
+      );
+    const slot = Array.isArray(matches) ? matches[0] : null;
+    if (!slot) return { ok: true, ignored: true };
+    if (slot.status === 'booked') return { ok: true, already_booked: true };
+
+    try {
+      const result = await finalizeSlotBooking({
+        config,
+        service,
+        slot,
+        pull: pr,
+        fetchImpl,
+        signal: request.signal,
+      });
+      cache.invalidateByTag('public');
+      cache.invalidateByTag('auth');
+      cache.invalidateByTag('user-progress');
+      return { ok: true, booked: result };
+    } catch (error) {
+      if (error instanceof WriteHttpError && error.status === 409) {
+        return { ok: true, already_booked: true };
+      }
+      throw error;
+    }
+  }
+
   return async function handleRequest(request, runtimeEnv = defaultEnv, ctx = {}) {
     const config = parseSupabaseConfig({ ...defaultEnv, ...runtimeEnv });
     const url = new URL(request.url);
@@ -607,6 +879,15 @@ export function createCampHandler({
     const force = url.searchParams.get('fresh') === '1';
 
     try {
+      if (url.pathname === '/api/webhooks/github' && request.method === 'POST') {
+        const rawBody = await request.text();
+        if (rawBody.length > MAX_WEBHOOK_BYTES) {
+          throw new BackendError(413, 'Webhook payload too large.');
+        }
+        const result = await handleGitHubWebhook(config, request, rawBody);
+        return json(result, 200, { 'Cache-Control': 'no-store' });
+      }
+
       if (url.pathname === '/api/camp/diagnostics' && request.method === 'GET') {
         const result = await handleDiagnostics(config, request.signal);
         return json(result, result.ok ? 200 : 503, { 'Cache-Control': 'no-store' });
@@ -659,7 +940,21 @@ export function createCampHandler({
           if (!bearer) {
             throw new BackendError(401, 'Sign in with GitHub to continue.', '42501');
           }
-          const payload = await callRpc(config, name, args, bearer, request.signal);
+          let payload = await callRpc(config, name, args, bearer, request.signal);
+          if (name === 'list_review_proposals') {
+            payload = await enrichReviewProposals(config, payload, force, request.signal);
+          } else if (name === 'get_my_dashboard') {
+            const progress = await syncUserGitHubProgress(config, payload, force, request.signal);
+            if (progress.syncedAny) {
+              cache.invalidateByTag('public');
+              payload = await callRpc(config, name, args, bearer, request.signal);
+            }
+            payload = {
+              ...payload,
+              open_slot_prs: progress.open_slot_prs,
+              open_contributions: progress.open_contributions,
+            };
+          }
           return json(payload, 200, {
             'X-Camp-Cache': 'BYPASS',
             'Cache-Control': 'private, no-store',
@@ -694,6 +989,7 @@ export function createCampHandler({
         });
         cache.invalidateByTag('public');
         cache.invalidateByTag('auth');
+        cache.invalidateByTag('user-progress');
         return json(result, 200, { 'Cache-Control': 'no-store' });
       }
 

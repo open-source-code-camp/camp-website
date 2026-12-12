@@ -106,10 +106,35 @@ export function Avatar(
     </span>
   );
 }
+export function ProjectThumbnail({ project }: { project: Project }) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => setFailed(false), [project.thumbnail_url]);
+  if (project.thumbnail_url?.startsWith('https://') && !failed) {
+    return (
+      <img
+        src={project.thumbnail_url}
+        alt={`${project.title} thumbnail`}
+        className='project-thumbnail-img'
+        loading='lazy'
+        referrerPolicy='no-referrer'
+        onError={() => setFailed(true)}
+      />
+    );
+  }
+  return <World biome={project.domain_id} compact />;
+}
+
 export function ProjectCard({ project }: { project: Project }) {
   const { data, preview } = useCamp();
   const domain = data.domains.find((d) => d.id === project.domain_id);
   const count = project.merged_prs ?? 0;
+  const maintainer = project.owner_display_name || project.owner_username || project.repo_owner;
+  const mentor = project.mentor_display_name || project.mentor_username;
+  const sourceBadge = project.source_type === 'mentor_personal'
+    ? 'Mentor repo'
+    : project.slot_number
+    ? `Slot #${project.slot_number}`
+    : '';
   return (
     <article className={`project-card ${project.domain_id}`}>
       <Link
@@ -117,7 +142,7 @@ export function ProjectCard({ project }: { project: Project }) {
         to={`/projects/${project.id}`}
         aria-label={`Explore ${project.title}`}
       >
-        <World biome={project.domain_id} compact />
+        <ProjectThumbnail project={project} />
         <span className='project-token' aria-hidden='true'>
           <PixelItem
             name={project.domain_id === 'web-dev'
@@ -131,6 +156,7 @@ export function ProjectCard({ project }: { project: Project }) {
         <span className='cover-label'>
           <DomainIcon id={project.domain_id} size={14} />
           {domain?.name}
+          {sourceBadge ? ` · ${sourceBadge}` : ''}
         </span>
       </Link>
       <div className='project-card-body'>
@@ -139,6 +165,16 @@ export function ProjectCard({ project }: { project: Project }) {
             <Link to={`/projects/${project.id}`}>{project.title}</Link>
           </h3>
           <span className='small-cube' aria-hidden='true'>◇</span>
+        </div>
+        <div className='project-people-meta'>
+          {mentor && (
+            <span>
+              <strong>Mentor:</strong> {mentor}
+            </span>
+          )}
+          <span>
+            <strong>Maintainer:</strong> {maintainer}
+          </span>
         </div>
         <p>{project.description}</p>
         <div className='tags'>

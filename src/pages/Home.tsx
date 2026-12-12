@@ -216,7 +216,17 @@ export function Home() {
                 <div className='biome-bottom'>
                   <span className='slot-indicator' />
                   {home.data ? Math.max(0, domain.capacity - used) : '—'} of {domain.capacity}{' '}
-                  project slots available<span className='pixel-chevron' aria-hidden='true'>›</span>
+                  project slots available
+                  {(home.data?.domain_mentors || []).some((m) => m.domain_id === domain.id) && (
+                    <>
+                      {' · '}
+                      {(home.data?.domain_mentors || [])
+                        .filter((m) => m.domain_id === domain.id)
+                        .map((m) => m.display_name)
+                        .join(', ')}
+                    </>
+                  )}
+                  <span className='pixel-chevron' aria-hidden='true'>›</span>
                 </div>
               </Link>
             );

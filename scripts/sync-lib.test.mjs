@@ -220,3 +220,50 @@ test('an empty intermediate page cannot silently advance a PR checkpoint', async
     /pagination was incomplete/,
   );
 });
+
+test('org_slot repositories sync when owned by the configured GitHub organization', async () => {
+  const { syncRepository } = await import('./repository-sync.mjs');
+  let metadataSaved = false;
+  let completed = false;
+  const ok = await syncRepository({
+    project: {
+      ...project,
+      slot_id: 'slot-uuid',
+      repo_owner: 'open-source-code-camp',
+      repo_name: 'web-dev-slot-1',
+      github_owner_id: 999,
+    },
+    settings,
+    started: settings.starts_at,
+    github: async (path) => {
+      if (path.startsWith('/repositories/')) {
+        return {
+          body: {
+            id: 123,
+            private: false,
+            owner: { id: 4242, type: 'Organization', login: 'open-source-code-camp' },
+            name: 'web-dev-slot-1',
+            html_url: 'https://github.com/open-source-code-camp/web-dev-slot-1',
+            stargazers_count: 1,
+            has_issues: false,
+          },
+        };
+      }
+      return { body: [], hasNext: false };
+    },
+    saveMetadata: async () => {
+      metadataSaved = true;
+    },
+    saveContributions: async () => {},
+    complete: async () => {
+      completed = true;
+      return true;
+    },
+    recordError: async () => {
+      throw new Error('Unexpected sync error');
+    },
+  });
+  assert.equal(ok, true);
+  assert.equal(metadataSaved, true);
+  assert.equal(completed, true);
+});

@@ -1,5 +1,6 @@
 export type DomainId = 'game-dev' | 'web-dev' | 'ai-ml';
 export type ProjectStatus = 'pending' | 'changes_requested' | 'approved' | 'rejected';
+export type ProjectSourceType = 'org_slot' | 'mentor_personal';
 export type ReviewDecision = Exclude<ProjectStatus, 'pending'>;
 export type Role = 'participant' | 'mentor' | 'admin';
 export interface Domain {
@@ -9,6 +10,9 @@ export interface Domain {
   description: string;
   capacity: number;
   approved_projects?: number;
+  mentor_projects?: number;
+  open_slots?: number;
+  booked_slots?: number;
 }
 export interface Profile {
   id: string;
@@ -20,7 +24,7 @@ export interface Profile {
 }
 export interface Project {
   id: string;
-  owner_id: string;
+  owner_id: string | null;
   github_repo_id: number;
   github_owner_id: number;
   repo_owner: string;
@@ -32,6 +36,14 @@ export interface Project {
   tech_stack: string[];
   help_needed: string;
   deployment_url: string;
+  thumbnail_url?: string;
+  source_type?: ProjectSourceType;
+  slot_id?: string | null;
+  slot_number?: number | null;
+  mentor_id?: string | null;
+  mentor_username?: string;
+  mentor_display_name?: string;
+  mentor_avatar_url?: string;
   status: ProjectStatus;
   created_at: string;
   approved_at: string | null;
@@ -46,6 +58,7 @@ export interface Project {
   contributors_count?: number;
   owner_avatar_url?: string;
   owner_username?: string;
+  owner_display_name?: string;
 }
 export interface ProjectReview {
   id: string;
@@ -88,6 +101,68 @@ export interface UserRole {
   user_id: string;
   role: 'mentor' | 'admin';
 }
+export interface SlotOpenPullRequest {
+  number: number;
+  title: string;
+  html_url: string;
+  created_at: string;
+  updated_at: string;
+  user_login: string;
+  user_avatar: string;
+  is_slot_allocation: boolean;
+  parsed?: {
+    title: string;
+    description: string;
+    tech_stack: string[];
+    help_needed: string;
+    thumbnail_url: string;
+  };
+}
+export interface DomainSlot {
+  id: string;
+  domain_id: DomainId;
+  slot_number: number;
+  repo_owner: string;
+  repo_name: string;
+  repo_url: string;
+  github_repo_id: number | null;
+  status: 'open' | 'booked';
+  booked_project_id: string | null;
+  booked_by_user_id: string | null;
+  booked_by_github_id: number | null;
+  booked_by_login: string;
+  booked_pr_number: number | null;
+  booked_at: string | null;
+  maintainer_granted_at: string | null;
+  open_prs?: SlotOpenPullRequest[];
+}
+export interface DomainMentorInfo {
+  user_id: string;
+  domain_id: DomainId;
+  username: string;
+  display_name: string;
+  avatar_url: string;
+}
+export interface OpenSlotPr {
+  slot_id: string;
+  domain_id: DomainId;
+  slot_number: number;
+  repo_name: string;
+  pr_number: number;
+  title: string;
+  html_url: string;
+  created_at: string;
+  is_slot_allocation: boolean;
+}
+export interface OpenContributionPr {
+  project_id: string;
+  project_title: string;
+  domain_id: DomainId;
+  pr_number: number;
+  title: string;
+  html_url: string;
+  created_at: string;
+}
 export interface CampData {
   domains: Domain[];
   projects: Project[];
@@ -96,6 +171,7 @@ export interface CampData {
   contributions: Contribution[];
   mentors: MentorAssignment[];
   roles: UserRole[];
+  slots?: DomainSlot[];
   settings: CampSettings;
 }
 export interface ProposalInput {
@@ -107,6 +183,7 @@ export interface ProposalInput {
   tech_stack: string[];
   help_needed: string;
   deployment_url: string;
+  thumbnail_url?: string;
 }
 export interface SyncHealth {
   last_complete_sync_at: string | null;
@@ -128,7 +205,14 @@ export interface HomeSummary {
   domains: Domain[];
   settings: CampSettings;
   mentors: Profile[];
-  stats: { approved_projects: number; merged_prs: number; available_slots: number };
+  domain_mentors?: DomainMentorInfo[];
+  slots?: DomainSlot[];
+  stats: {
+    approved_projects: number;
+    mentor_projects?: number;
+    merged_prs: number;
+    available_slots: number;
+  };
   sync: SyncHealth;
 }
 export interface Activity extends Contribution {
@@ -167,6 +251,8 @@ export interface DashboardResult {
   projects: Project[];
   reviews: ProjectReview[];
   contributions: Activity[];
+  open_slot_prs?: OpenSlotPr[];
+  open_contributions?: OpenContributionPr[];
   summary: ContributionSummary;
   total: number;
   page: number;
@@ -175,6 +261,7 @@ export interface DashboardResult {
 export interface ReviewResult {
   projects: Project[];
   domains: Domain[];
+  slots?: DomainSlot[];
   total: number;
   page: number;
   page_size: number;
@@ -202,6 +289,7 @@ export interface AdminResult {
   mentor_profiles: Profile[];
   domains: Domain[];
   mentors: MentorAssignment[];
+  slots?: DomainSlot[];
   settings: CampSettings;
   sync_runs: SyncRun[];
   audit_logs: AuditRecord[];

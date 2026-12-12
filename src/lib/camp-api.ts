@@ -102,7 +102,8 @@ export async function fetchCampRead<N extends keyof ReadResults>(
     });
   } else {
     headers['Content-Type'] = 'application/json';
-    response = await fetch(`${base}/camp/read/${encodeURIComponent(name)}`, {
+    const suffix = options.force ? '?fresh=1' : '';
+    response = await fetch(`${base}/camp/read/${encodeURIComponent(name)}${suffix}`, {
       method: 'POST',
       headers,
       body: JSON.stringify({ args: args ?? {} }),

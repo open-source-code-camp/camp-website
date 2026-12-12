@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
+import { createServiceClient, reconcileOpenSlots } from '../server/write.mjs';
 import { syncRepository } from './repository-sync.mjs';
 
 const required = ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'GH_TOKEN'];
@@ -41,6 +42,20 @@ const started = new Date().toISOString();
 const run = check(await db.from('sync_runs').insert({ started_at: started }).select('id').single());
 let checked = 0, failed = 0;
 try {
+  await reconcileOpenSlots({
+    config: {
+      url: process.env.SUPABASE_URL.replace(/\/+$/, ''),
+      serviceRoleKey: process.env.SUPABASE_SERVICE_ROLE_KEY,
+      githubOrgToken: process.env.GITHUB_ORG_TOKEN || '',
+      githubReadToken: process.env.GH_TOKEN || '',
+    },
+    service: createServiceClient({
+      url: process.env.SUPABASE_URL.replace(/\/+$/, ''),
+      serviceRoleKey: process.env.SUPABASE_SERVICE_ROLE_KEY,
+    }),
+  }).catch((err) => {
+    console.warn('Open slot reconciliation skipped:', err instanceof Error ? err.message : err);
+  });
   const settings = check(await db.from('camp_settings').select('*').single());
   const projects = check(await db.from('projects').select('*').eq('status', 'approved'));
   for (const project of projects) {

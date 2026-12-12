@@ -72,6 +72,10 @@ SUPABASE_SERVICE_ROLE_KEY=YOUR_SERVICE_ROLE_KEY
 FRONTEND_URLS=https://YOUR_CAMP.pages.dev,http://localhost:5173,http://127.0.0.1:5173
 # Optional read-only token for public GitHub API verification at a higher rate limit:
 GITHUB_READ_TOKEN=
+# Org slot provisioning, PR merging, collaborator maintain grants, and webhook verification:
+GITHUB_ORG=open-source-code-camp
+GITHUB_ORG_TOKEN=
+GITHUB_WEBHOOK_SECRET=
 ```
 
 Every write request is verified with Supabase Auth (`auth/v1/user`), checked against the
@@ -241,9 +245,12 @@ invalidates caches after writes.
 | Mentor queue                         | `list_review_proposals` | Assigned domains, or administrator                    |
 | Camp settings and monitoring         | `get_admin_overview`    | Administrator; profile search, sync runs, paged audit |
 
-`POST /api/camp/write` in `server/write.mjs` handles `submit_project`,
+`POST /api/camp/write` in `server/write.mjs` handles `provision_slots`, `book_slot_pr`,
+`sync_slots`, `add_mentor_project`, `submit_project`,
 `review_project`, `update_project`, `set_capacity`, `assign_mentor`, and `update_settings`,
-invalidating cached reads upon success. There are
+invalidating cached reads upon success. `POST /api/webhooks/github` handles merged
+`slot-allocation` pull requests directly from GitHub, closing only competing
+`slot-allocation` PRs and granting GitHub `maintain` collaborator access. There are
 no privileged direct browser writes. Starter inventory interactions and optional
 reading progress stay browser-local. Repository metadata and complete-run writes
 are service-role-only RPCs used by the scheduled job.

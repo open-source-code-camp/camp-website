@@ -11,6 +11,7 @@ import {
   LayoutDashboard,
   Pickaxe,
   Plus,
+  RefreshCw,
   Save,
   ShieldCheck,
   Users,
@@ -59,21 +60,32 @@ function FormError({ message }: { message: string }) {
   return message ? <div className='form-error' role='alert'>{message}</div> : null;
 }
 function ProposalForm(
-  { project, onDone, onCancel }: { project?: Project; onDone: () => void; onCancel: () => void },
+  { project, mentorPersonal = false, onDone, onCancel }: {
+    project?: Project;
+    mentorPersonal?: boolean;
+    onDone: () => void;
+    onCancel: () => void;
+  },
 ) {
-  const { data, submit, preview, user } = useCamp();
+  const { data, submit, addMentorProject, preview, user, role } = useCamp();
   const capacity = useCampRead('get_home_summary');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const allowedDomains = mentorPersonal && role === 'mentor'
+    ? data.domains.filter((d) =>
+      data.mentors.some((m) => m.user_id === user?.id && m.domain_id === d.id)
+    )
+    : data.domains;
   const [input, setInput] = useState<ProposalInput>({
     id: project?.id,
     repo_url: project?.repo_url || '',
     title: project?.title || '',
     description: project?.description || '',
-    domain_id: project?.domain_id || 'web-dev',
+    domain_id: project?.domain_id || allowedDomains[0]?.id || 'web-dev',
     tech_stack: project?.tech_stack || [],
     help_needed: project?.help_needed || '',
     deployment_url: project?.deployment_url || '',
+    thumbnail_url: project?.thumbnail_url || '',
   });
   const change = (key: keyof ProposalInput, value: string | string[]) =>
     setInput((current) => ({ ...current, [key]: value }));
@@ -84,9 +96,14 @@ function ProposalForm(
       setError('Deployment links must use HTTPS.');
       return;
     }
+    if (input.thumbnail_url && !safeExternalUrl(input.thumbnail_url)) {
+      setError('Thumbnail links must use HTTPS.');
+      return;
+    }
     setBusy(true);
     try {
-      await submit(input);
+      if (mentorPersonal) await addMentorProject(input);
+      else await submit(input);
       onDone();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Submission failed. Please retry.');
@@ -97,8 +114,9 @@ function ProposalForm(
   return (
     <form className='stack-form' onSubmit={handleSubmit}>
       <p className='form-intro'>
-        Tell us what you want to build and where others can help. Your project stays in your GitHub
-        account.
+        {mentorPersonal
+          ? 'Link a public repository from your personal GitHub account directly to your section without copying it or using participant slots.'
+          : 'Tell us what you want to build and where others can help. Your project stays in your GitHub account.'}
       </p>
       {preview && (
         <div className='notice'>
@@ -132,19 +150,34 @@ function ProposalForm(
           value={input.domain_id}
           onChange={(e) => change('domain_id', e.target.value)}
         >
-          {data.domains.map((d) => (
+          {(allowedDomains.length ? allowedDomains : data.domains).map((d) => (
             <option key={d.id} value={d.id}>
-              {d.name} — {capacity.data
-                ? Math.max(
-                  0,
-                  d.capacity -
-                    (capacity.data.domains.find((domain) => domain.id === d.id)
-                      ?.approved_projects ?? 0),
-                ) + ' slots available'
-                : 'Checking capacity…'}
+              {d.name}{mentorPersonal
+                ? ''
+                : ` — ${
+                  capacity.data
+                    ? Math.max(
+                      0,
+                      d.capacity -
+                        (capacity.data.domains.find((domain) => domain.id === d.id)
+                          ?.approved_projects ?? 0),
+                    ) + ' slots available'
+                    : 'Checking capacity…'
+                }`}
             </option>
           ))}
         </select>
+      </label>
+      <label>
+        Thumbnail image URL <span className='optional'>(optional)</span>
+        <input
+          type='url'
+          maxLength={500}
+          value={input.thumbnail_url || ''}
+          onChange={(e) => change('thumbnail_url', e.target.value)}
+          placeholder='https://example.com/project-cover.png'
+        />
+        <small>Optional HTTPS image shown as your project card thumbnail.</small>
       </label>
       <label>
         What are you building?<textarea
@@ -156,7 +189,11 @@ function ProposalForm(
           onChange={(e) => change('description', e.target.value)}
           placeholder='Explain the problem, your idea, and what a useful first version would look like.'
         />
-        <small>At least 40 characters. Pending proposals do not reserve a project slot.</small>
+        <small>
+          {mentorPersonal
+            ? 'At least 40 characters. Published immediately for your section.'
+            : 'At least 40 characters. Pending proposals do not reserve a project slot.'}
+        </small>
       </label>
       <label>
         Technologies<input
@@ -193,11 +230,17 @@ function ProposalForm(
         <button type='button' className='button secondary' onClick={onCancel}>Cancel</button>
         <button
           className='button primary'
-          disabled={busy || !data.settings.registration_open}
+          disabled={busy || (!mentorPersonal && !data.settings.registration_open)}
           type='submit'
         >
           <Pickaxe size={17} />
-          {busy ? 'Submitting…' : project ? 'Resubmit for review' : 'Submit for mentor review'}
+          {busy
+            ? 'Submitting…'
+            : mentorPersonal
+            ? 'Link mentor repository'
+            : project
+            ? 'Resubmit for review'
+            : 'Submit for mentor review'}
         </button>
       </div>
     </form>
@@ -259,8 +302,9 @@ function EditProject({ project, onDone }: { project: Project; onDone: () => void
   );
 }
 export function Dashboard() {
-  const { user, data: common, preview, notify, simulateMerge, loading: authLoading } = useCamp();
+  const { user, role, data: common, preview, notify, simulateMerge, loading: authLoading } = useCamp();
   const [formOpen, setFormOpen] = useState(false);
+  const [mentorFormOpen, setMentorFormOpen] = useState(false);
   const [revising, setRevising] = useState<Project>();
   const [editing, setEditing] = useState<Project>();
   const [page, setPage] = useState(1);
@@ -288,12 +332,13 @@ export function Dashboard() {
     );
   }
   if (read.loading || !read.data) return <Loading />;
-  const mine = data.projects.filter((p) => p.owner_id === user.id).sort((a, b) =>
-    b.created_at.localeCompare(a.created_at)
-  );
-  const active = mine.find((p) => p.status !== 'rejected');
+  const mine = data.projects.filter((p) => p.owner_id === user.id || p.github_owner_id === user.github_id)
+    .sort((a, b) => b.created_at.localeCompare(a.created_at));
+  const active = mine.find((p) => p.status !== 'rejected' && p.source_type !== 'mentor_personal');
   const summary = read.data.summary;
   const contributions = read.data.contributions;
+  const openSlotPrs = read.data.open_slot_prs || [];
+  const openContributions = read.data.open_contributions || [];
   return (
     <div className='container page'>
       <WorkspaceNav />
@@ -302,6 +347,14 @@ export function Dashboard() {
         title='Let’s build something good.'
         description='Your projects, your contribution trail, and a few milestones along the way.'
       >
+        {role !== 'participant' && (
+          <button
+            className='button secondary'
+            onClick={() => setMentorFormOpen(true)}
+          >
+            <Plus size={18} />Add mentor repository
+          </button>
+        )}
         {!active && data.settings.registration_open && (
           <button
             className='button primary'
@@ -454,10 +507,60 @@ export function Dashboard() {
           <Link className='text-link' to='/guide'>Add some Starter Quests to your journey</Link>
         </aside>
       </div>
+      {(openSlotPrs.length > 0 || openContributions.length > 0) && (
+        <section className='panel'>
+          <div className='panel-title'>
+            <h2>In-progress on GitHub</h2>
+            <GitPullRequest size={20} />
+          </div>
+          <div className='activity-list'>
+            {openSlotPrs.map((pr) => (
+              <div className='activity-item' key={`slot-pr-${pr.slot_id}-${pr.pr_number}`}>
+                <Clock size={18} />
+                <div>
+                  {pr.html_url
+                    ? <External href={pr.html_url}>{pr.title}</External>
+                    : <strong>{pr.title}</strong>}
+                  <p>
+                    {pr.repo_name} · #{pr.pr_number} ·{' '}
+                    {pr.is_slot_allocation ? 'Slot allocation proposal' : 'Open PR'}
+                  </p>
+                </div>
+                <span className='status status-pending'>Awaiting mentor merge</span>
+              </div>
+            ))}
+            {openContributions.map((pr) => (
+              <div className='activity-item' key={`open-pr-${pr.project_id}-${pr.pr_number}`}>
+                <GitPullRequest size={18} />
+                <div>
+                  {pr.html_url
+                    ? <External href={pr.html_url}>{pr.title}</External>
+                    : <strong>{pr.title}</strong>}
+                  <p>
+                    <Link to={`/projects/${pr.project_id}`}>{pr.project_title}</Link> · #{pr.pr_number}
+                  </p>
+                </div>
+                <span className='status status-pending'>Open PR</span>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
       <section className='panel'>
         <div className='panel-title'>
           <h2>Your contribution trail</h2>
-          <Link to={`/contributors/${user.username}`} className='text-link'>Public profile</Link>
+          <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center' }}>
+            {!preview && (
+              <button
+                className='button secondary small-button'
+                onClick={read.reload}
+                disabled={read.refreshing}
+              >
+                <RefreshCw size={14} />Refresh GitHub progress
+              </button>
+            )}
+            <Link to={`/contributors/${user.username}`} className='text-link'>Public profile</Link>
+          </div>
         </div>
         {contributions.length
           ? (
@@ -500,6 +603,21 @@ export function Dashboard() {
             onDone={() => {
               setFormOpen(false);
               notify('Project submitted. A domain mentor can now review it.');
+            }}
+          />
+        </Modal>
+      )}
+      {mentorFormOpen && (
+        <Modal
+          title='Link your personal GitHub repository'
+          onClose={() => setMentorFormOpen(false)}
+        >
+          <ProposalForm
+            mentorPersonal
+            onCancel={() => setMentorFormOpen(false)}
+            onDone={() => {
+              setMentorFormOpen(false);
+              notify('Mentor repository published to your section.');
             }}
           />
         </Modal>
@@ -597,9 +715,11 @@ function ReviewCard({ project, domain }: { project: Project; domain: Domain }) {
   );
 }
 export function Review() {
-  const { user, role, data: common, loading: authLoading } = useCamp();
+  const { user, role, data: common, loading: authLoading, bookSlotPr, syncSlots, notify, preview } =
+    useCamp();
   const [domain, setDomain] = useState('all');
   const [page, setPage] = useState(1);
+  const [slotBusyKey, setSlotBusyKey] = useState('');
   const read = useCampRead('list_review_proposals', {
     p_domain: domain === 'all' ? null : domain,
     p_page: page,
@@ -608,6 +728,7 @@ export function Review() {
     ...common,
     projects: read.data?.projects || [],
     domains: read.data?.domains || common.domains,
+    slots: read.data?.slots || [],
   };
   if (authLoading) return <Loading />;
   if (!user) {
@@ -640,6 +761,10 @@ export function Review() {
   const assigned = data.domains.filter((d) =>
     role === 'admin' || data.mentors.some((m) => m.user_id === user.id && m.domain_id === d.id)
   );
+  const openSlots = data.slots.filter((s) =>
+    s.status === 'open' && assigned.some((d) => d.id === s.domain_id) &&
+    (domain === 'all' || s.domain_id === domain)
+  );
   const queue = data.projects.filter((p) =>
     p.status === 'pending' && assigned.some((d) => d.id === p.domain_id) &&
     (domain === 'all' || p.domain_id === domain)
@@ -650,8 +775,28 @@ export function Review() {
       <PageHeading
         eyebrow='Help good ideas find their footing'
         title='A little guidance goes a long way.'
-        description='Review proposals in your assigned domains. Approval publishes a project and reserves its slot atomically.'
-      />
+        description='Review slot-allocation PRs and proposals in your assigned domains. Merging the first slot-allocation PR books the slot and grants Maintainer access.'
+      >
+        <button
+          className='button secondary'
+          disabled={slotBusyKey === 'sync'}
+          onClick={async () => {
+            setSlotBusyKey('sync');
+            try {
+              await syncSlots(domain === 'all' ? undefined : (domain as DomainId));
+              read.reload();
+              notify('Slot status synced with GitHub.');
+            } catch (caught) {
+              notify(caught instanceof Error ? caught.message : 'Sync failed.');
+            } finally {
+              setSlotBusyKey('');
+            }
+          }}
+        >
+          <RefreshCw size={16} />
+          {slotBusyKey === 'sync' ? 'Syncing…' : 'Sync GitHub slots'}
+        </button>
+      </PageHeading>
       <div className='domain-capacities'>
         {assigned.map((d) => (
           <div className={`panel capacity-overview ${d.id}`} key={d.id}>
@@ -666,6 +811,69 @@ export function Review() {
           </div>
         ))}
       </div>
+      {openSlots.length > 0 && (
+        <section className='panel' style={{ marginBottom: '1.5rem' }}>
+          <div className='panel-title'>
+            <h2>Open slot repositories ({openSlots.length})</h2>
+            <GitPullRequest size={20} />
+          </div>
+          <p className='form-intro'>
+            Accepting a <code>slot-allocation</code> PR merges it on GitHub, makes the author Maintainer,
+            and closes only competing <code>slot-allocation</code> PRs.
+          </p>
+          <div className='review-list'>
+            {openSlots.map((slot) => (
+              <article className='owned-project' key={slot.id}>
+                <div className='owned-project-heading'>
+                  <h3>{slot.repo_name} (Slot #{slot.slot_number})</h3>
+                  {!preview && <External href={slot.repo_url}>View on GitHub</External>}
+                </div>
+                {(slot.open_prs || []).length === 0
+                  ? <p className='sync-note'>No open PRs on this slot repository yet.</p>
+                  : (slot.open_prs || []).map((pr) => {
+                    const key = `${slot.id}:${pr.number}`;
+                    return (
+                      <div className='slot-pr-item' key={key}>
+                        <div>
+                          {!preview && pr.html_url
+                            ? <External href={pr.html_url}>#{pr.number} {pr.title}</External>
+                            : <strong>#{pr.number} {pr.title}</strong>}
+                          <p>
+                            by @{pr.user_login} ·{' '}
+                            {pr.is_slot_allocation ? 'slot-allocation PR' : 'regular PR'}
+                          </p>
+                        </div>
+                        {pr.is_slot_allocation && (
+                          <button
+                            className='button primary small-button'
+                            disabled={slotBusyKey === key}
+                            onClick={async () => {
+                              setSlotBusyKey(key);
+                              try {
+                                await bookSlotPr(slot.id, pr.number);
+                                read.reload();
+                                notify(`Slot #${slot.slot_number} booked for @${pr.user_login}.`);
+                              } catch (caught) {
+                                notify(
+                                  caught instanceof Error ? caught.message : 'Could not book slot.',
+                                );
+                              } finally {
+                                setSlotBusyKey('');
+                              }
+                            }}
+                          >
+                            <Check size={15} />
+                            {slotBusyKey === key ? 'Booking…' : 'Accept, Merge & Book Slot'}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+              </article>
+            ))}
+          </div>
+        </section>
+      )}
       <div className='review-heading'>
         <h2>
           {read.data.total} {read.data.total === 1 ? 'proposal' : 'proposals'} awaiting review
@@ -750,8 +958,16 @@ function CapacityForm({ id, approved = 0 }: { id: DomainId; approved?: number })
   );
 }
 export function Admin() {
-  const { user, role, data: common, loading: authLoading, updateSettings, assignMentor, notify } =
-    useCamp();
+  const {
+    user,
+    role,
+    data: common,
+    loading: authLoading,
+    updateSettings,
+    assignMentor,
+    provisionSlots,
+    notify,
+  } = useCamp();
   const [start, setStart] = useState(''),
     [end, setEnd] = useState<string | null>(null),
     [registration, setRegistration] = useState<boolean | null>(null),
@@ -760,6 +976,9 @@ export function Admin() {
   const [mentor, setMentor] = useState(''),
     [domain, setDomain] = useState<DomainId>('web-dev'),
     [mentorError, setMentorError] = useState('');
+  const [slotDomain, setSlotDomain] = useState<DomainId>('web-dev'),
+    [slotCount, setSlotCount] = useState(3),
+    [slotError, setSlotError] = useState('');
   const [profileQuery, setProfileQuery] = useState(''),
     [profileSearch, setProfileSearch] = useState(''),
     [auditPage, setAuditPage] = useState(1);
@@ -968,6 +1187,74 @@ export function Admin() {
                 >
                   <X size={17} />
                 </button>
+              </div>
+            ))}
+          </div>
+        </section>
+        <section className='panel'>
+          <div className='panel-title'>
+            <h2>Org slot repositories</h2>
+            <Blocks size={20} />
+          </div>
+          <p className='form-intro'>
+            Provision <code>&lt;domain&gt;-slot-1..N</code> repositories in the camp GitHub
+            organization with the <code>slot-allocation</code> label.
+          </p>
+          <form
+            className='stack-form'
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setSlotError('');
+              setBusy(true);
+              try {
+                await provisionSlots(slotDomain, slotCount);
+                read.reload();
+                notify(`Provisioned ${slotCount} slot(s) for ${slotDomain}.`);
+              } catch (caught) {
+                setSlotError((caught as Error).message);
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            <label>
+              Domain<select
+                value={slotDomain}
+                onChange={(e) => setSlotDomain(e.target.value as DomainId)}
+              >
+                {data.domains.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+              </select>
+            </label>
+            <label>
+              Number of slots<input
+                type='number'
+                min={1}
+                max={50}
+                required
+                value={slotCount}
+                onChange={(e) => setSlotCount(Number(e.target.value))}
+              />
+            </label>
+            <FormError message={slotError} />
+            <button className='button secondary' disabled={busy}>
+              <Plus size={16} />
+              {busy ? 'Provisioning…' : 'Provision org slots'}
+            </button>
+          </form>
+          <div className='assignment-list'>
+            {(data.slots || []).map((slot) => (
+              <div key={slot.id}>
+                <span>
+                  <strong>{slot.repo_name}</strong>
+                  <small>
+                    {slot.status === 'booked'
+                      ? `Booked by @${slot.booked_by_login} (PR #${slot.booked_pr_number})`
+                      : 'Open for slot-allocation PRs'}
+                  </small>
+                </span>
+                <span className={`status status-${slot.status === 'booked' ? 'approved' : 'pending'}`}>
+                  {slot.status}
+                </span>
               </div>
             ))}
           </div>

@@ -1,4 +1,4 @@
-import type { CampData, Contribution, Domain, Project } from '../types';
+import type { CampData, Contribution, Domain, DomainSlot, Project } from '../types';
 
 export const domains: Domain[] = [
   {
@@ -92,11 +92,23 @@ export function initialDemo(): CampData {
     'camp-mentor',
     'pine-plays',
     'sprout-dev',
+    'aria-mentor',
+    'kiran-mentor',
   ].map((username, index) => ({
-    id: `demo-user-${index}`,
+    id: index < 7 ? `demo-user-${index}` : `demo-mentor-${index - 5}`,
     github_id: 900000 + index,
     username,
-    display_name: ['Alex Builder', 'River', 'Moss', 'Fern', 'Camp Mentor', 'Pine', 'Sprout'][index],
+    display_name: [
+      'Alex Builder',
+      'River',
+      'Moss',
+      'Fern',
+      'Camp Mentor',
+      'Pine',
+      'Sprout',
+      'Aria Mentor',
+      'Kiran Mentor',
+    ][index],
     avatar_url: '',
     bio: 'Exploring open source, one small contribution at a time.',
   }));
@@ -117,6 +129,10 @@ export function initialDemo(): CampData {
     repo_name: id,
     repo_url: `https://github.com/${owner}/${id}`,
     deployment_url: '',
+    thumbnail_url: '',
+    source_type: 'org_slot',
+    slot_number: Math.floor(index / 3) + 1,
+    mentor_id: 'demo-user-4',
     status: 'approved',
     created_at: date,
     approved_at: date,
@@ -127,6 +143,43 @@ export function initialDemo(): CampData {
     has_issues: true,
     metadata_synced_at: null,
     metadata_sync_error: null,
+  }));
+  const slots: DomainSlot[] = domains.map((d, index) => ({
+    id: `demo-slot-${d.id}-3`,
+    domain_id: d.id,
+    slot_number: 3,
+    repo_owner: 'open-source-code-camp',
+    repo_name: `${d.id}-slot-3`,
+    repo_url: `https://github.com/open-source-code-camp/${d.id}-slot-3`,
+    github_repo_id: 850000 + index,
+    status: 'open',
+    booked_project_id: null,
+    booked_by_user_id: null,
+    booked_by_github_id: null,
+    booked_by_login: '',
+    booked_pr_number: null,
+    booked_at: null,
+    maintainer_granted_at: null,
+    open_prs: [
+      {
+        number: 1,
+        title: `${d.name} Starter Hub`,
+        html_url: `https://github.com/open-source-code-camp/${d.id}-slot-3/pull/1`,
+        created_at: date,
+        updated_at: date,
+        user_login: 'camp-builder',
+        user_avatar: '',
+        is_slot_allocation: true,
+        parsed: {
+          title: `${d.name} Starter Hub`,
+          description:
+            'A beginner-friendly open source workspace with clear starter issues and testing guides.',
+          tech_stack: ['TypeScript', 'Testing'],
+          help_needed: 'Documentation, accessibility, and tests',
+          thumbnail_url: '',
+        },
+      },
+    ],
   }));
   const contributions: Contribution[] = Array.from({ length: 12 }, (_, index) => {
     const author = profiles[index < 6 ? 0 : index < 10 ? 1 : 2];
@@ -155,8 +208,19 @@ export function initialDemo(): CampData {
     profiles,
     contributions,
     reviews: [],
-    mentors: domains.map((d) => ({ user_id: 'demo-user-4', domain_id: d.id })),
-    roles: [{ user_id: 'demo-user-4', role: 'mentor' }, { user_id: 'demo-admin', role: 'admin' }],
+    mentors: [
+      ...domains.map((d) => ({ user_id: 'demo-user-4', domain_id: d.id })),
+      { user_id: 'demo-mentor-2', domain_id: 'web-dev' },
+      { user_id: 'demo-mentor-2', domain_id: 'ai-ml' },
+      { user_id: 'demo-mentor-3', domain_id: 'game-dev' },
+    ],
+    roles: [
+      { user_id: 'demo-user-4', role: 'mentor' },
+      { user_id: 'demo-mentor-2', role: 'mentor' },
+      { user_id: 'demo-mentor-3', role: 'mentor' },
+      { user_id: 'demo-admin', role: 'admin' },
+    ],
+    slots,
     settings: {
       id: true,
       name: 'Open Source Code Camp',
