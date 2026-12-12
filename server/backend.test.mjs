@@ -841,3 +841,488 @@ test('assign_mentor adds mentor to GitHub org team, grants write access to slot 
   assert.equal(collabCalls.filter((c) => c.includes('"permission":"push"')).length, 2);
 });
 
+test('get_my_dashboard auto-updates pending mentor invite to active and collects open PRs across mentor repos', async () => {
+  const { createHmac } = await import('node:crypto');
+  const accessUpdates = [];
+  let inviteAccepted = true;
+  let dashboardReads = 0;
+
+  const fetchImpl = async (input, init = {}) => {
+    const url = String(input);
+    if (url.endsWith('/rest/v1/rpc/get_my_dashboard')) {
+      dashboardReads += 1;
+      const state = accessUpdates.length > 0 ? 'active' : 'pending';
+      return new Response(
+        JSON.stringify({
+          projects: [],
+          mentored_projects: [
+            {
+              id: 'proj-personal-1',
+              domain_id: 'web-dev',
+              title: 'Mentor Kit',
+              repo_owner: 'camp-mentor',
+              repo_name: 'mentor-kit',
+              repo_url: 'https://github.com/camp-mentor/mentor-kit',
+              source_type: 'mentor_personal',
+              status: 'approved',
+            },
+          ],
+          reviews: [],
+          mentor_assignments: [
+            {
+              user_id: 'mentor-1',
+              domain_id: 'web-dev',
+              domain_name: 'Web Development',
+              github_team_slug: 'web-dev-mentors',
+              github_access_state: state,
+              github_access_repos: 1,
+              slots: [
+                {
+                  id: 'slot-1',
+                  status: 'open',
+                  repo_owner: 'open-source-code-camp',
+                  repo_name: 'web-dev-slot-1',
+                  repo_url: 'https://github.com/open-source-code-camp/web-dev-slot-1',
+                  slot_number: 1,
+                },
+              ],
+            },
+          ],
+          contributions: [],
+          daily_contributions: [],
+          mentor_daily_contributions: [],
+          camp_daily_contributions: [],
+          summary: { github_id: 2001, username: 'camp-mentor', merged_prs: 0, projects_count: 0 },
+          total: 0,
+          page: 1,
+          page_size: 25,
+        }),
+        { status: 200 },
+      );
+    }
+    if (url.includes('/rest/v1/projects?select=')) return new Response('[]', { status: 200 });
+    if (url.includes('/rest/v1/domain_slots?select=')) return new Response('[]', { status: 200 });
+    if (url.includes('/rest/v1/camp_settings?select=')) return new Response('[]', { status: 200 });
+    if (url.startsWith('https://api.github.com/search/issues?')) {
+      return new Response(JSON.stringify({ items: [] }), { status: 200 });
+    }
+    if (url === 'https://api.github.com/orgs/open-source-code-camp/teams/web-dev-mentors/memberships/camp-mentor') {
+      return new Response(
+        JSON.stringify({ state: inviteAccepted ? 'active' : 'pending', role: 'member' }),
+        { status: 200 },
+      );
+    }
+    if (url.endsWith('/rest/v1/rpc/update_mentor_github_access')) {
+      accessUpdates.push(JSON.parse(String(init.body)));
+      return new Response('null', { status: 200 });
+    }
+    if (url.startsWith('https://api.github.com/repos/open-source-code-camp/web-dev-slot-1/pulls')) {
+      return new Response(
+        JSON.stringify([
+          {
+            number: 4,
+            title: 'Slot proposal PR',
+            html_url: 'https://github.com/open-source-code-camp/web-dev-slot-1/pull/4',
+            created_at: '2026-12-12T10:00:00Z',
+            updated_at: '2026-12-12T10:00:00Z',
+            user: { login: 'student-1', avatar_url: '' },
+            labels: [{ name: 'slot-allocation' }],
+          },
+        ]),
+        { status: 200 },
+      );
+    }
+    if (url.startsWith('https://api.github.com/repos/camp-mentor/mentor-kit/pulls')) {
+      return new Response(
+        JSON.stringify([
+          {
+            number: 9,
+            title: 'Add docs to mentor personal repo',
+            html_url: 'https://github.com/camp-mentor/mentor-kit/pull/9',
+            created_at: '2026-12-12T12:00:00Z',
+            updated_at: '2026-12-12T12:00:00Z',
+            user: { login: 'student-2', avatar_url: '' },
+            labels: [],
+          },
+        ]),
+        { status: 200 },
+      );
+    }
+    if (url.includes('/rest/v1/profiles?select=id,username&github_id=eq.2001')) {
+      return new Response(JSON.stringify([{ id: 'mentor-1', username: 'camp-mentor' }]), { status: 200 });
+    }
+    if (url.includes('/rest/v1/domain_mentors?select=*&user_id=eq.mentor-1')) {
+      return new Response(
+        JSON.stringify([
+          {
+            user_id: 'mentor-1',
+            domain_id: 'web-dev',
+            github_team_slug: 'web-dev-mentors',
+            github_access_state: 'pending',
+            github_access_repos: 1,
+          },
+        ]),
+        { status: 200 },
+      );
+    }
+    return new Response('{}', { status: 500 });
+  };
+
+  const handler = createCampHandler({
+    env: {
+      SUPABASE_URL: 'https://example.supabase.co',
+      SUPABASE_ANON_KEY: 'anon-key',
+      SUPABASE_SERVICE_ROLE_KEY: 'service-role-key',
+      GITHUB_ORG_TOKEN: 'gh-org-token',
+      GITHUB_WEBHOOK_SECRET: 'hook-secret',
+    },
+    fetchImpl,
+  });
+
+  const dashRes = await handler(
+    new Request('https://camp.example/api/camp/read/get_my_dashboard', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt', 'Content-Type': 'application/json' },
+      body: '{}',
+    }),
+  );
+  assert.equal(dashRes.status, 200);
+  const dashBody = await dashRes.json();
+  assert.equal(dashboardReads, 2);
+  assert.equal(accessUpdates[0].p_state, 'active');
+  assert.equal(dashBody.mentor_assignments[0].github_access_state, 'active');
+  assert.equal(dashBody.mentor_open_prs.length, 2);
+  assert.equal(dashBody.mentor_open_prs[0].repo_kind, 'mentor_personal');
+  assert.equal(dashBody.mentor_open_prs[1].is_slot_allocation, true);
+
+  // Also verify membership webhook updates pending invite to active
+  const hookPayload = JSON.stringify({
+    action: 'added',
+    team: { slug: 'web-dev-mentors' },
+    member: { id: 2001, login: 'camp-mentor' },
+  });
+  const sig = 'sha256=' + createHmac('sha256', 'hook-secret').update(hookPayload).digest('hex');
+  const hookRes = await handler(
+    new Request('https://camp.example/api/webhooks/github', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-github-event': 'membership',
+        'x-hub-signature-256': sig,
+      },
+      body: hookPayload,
+    }),
+  );
+  assert.equal(hookRes.status, 200);
+  const hookBody = await hookRes.json();
+  assert.equal(hookBody.updated_mentors, 1);
+  assert.equal(accessUpdates.at(-1).p_state, 'active');
+});
+
+test('inspect-repo extracts metadata, README fallback, open issues, and add_mentor_project creates or pre-fills GitHub issues', async () => {
+  const createdIssues = [];
+  const savedRpcs = [];
+
+  const fetchImpl = async (input, init = {}) => {
+    const url = String(input);
+    if (url.endsWith('/auth/v1/user')) {
+      return new Response(
+        JSON.stringify({ id: 'mentor-1', identities: [{ provider: 'github', identity_data: { sub: '42' } }] }),
+        { status: 200 },
+      );
+    }
+    if (url.includes('/rest/v1/profiles?select=github_id')) {
+      return new Response(JSON.stringify([{ github_id: 42, username: 'camp-mentor' }]), { status: 200 });
+    }
+    if (url.endsWith('/rest/v1/rpc/check_api_rate_limit')) return new Response('null', { status: 200 });
+    if (url === 'https://api.github.com/repos/camp-mentor/dev-toolkit') {
+      return new Response(
+        JSON.stringify({
+          id: 909,
+          name: 'dev-toolkit',
+          html_url: 'https://github.com/camp-mentor/dev-toolkit',
+          description: 'Short',
+          language: 'TypeScript',
+          topics: ['cli', 'react'],
+          homepage: 'https://dev-toolkit.example.com',
+          private: false,
+          archived: false,
+          disabled: false,
+          owner: { id: 42, type: 'User', login: 'camp-mentor' },
+        }),
+        { status: 200 },
+      );
+    }
+    if (url === 'https://api.github.com/repos/camp-mentor/dev-toolkit/languages') {
+      return new Response(JSON.stringify({ TypeScript: 8000, CSS: 1200 }), { status: 200 });
+    }
+    if (url === 'https://api.github.com/repos/camp-mentor/dev-toolkit/readme') {
+      return new Response(
+        '# Dev Toolkit\n![build](https://img.shields.io/badge/build-ok-green)\nA full open-source developer toolkit with automated diagnostics and fast scaffolding for web apps.',
+        { status: 200 },
+      );
+    }
+    if (url.startsWith('https://api.github.com/repos/camp-mentor/dev-toolkit/issues?state=open')) {
+      return new Response(
+        JSON.stringify([
+          {
+            number: 14,
+            title: 'Add unit tests for CLI flags',
+            html_url: 'https://github.com/camp-mentor/dev-toolkit/issues/14',
+            labels: [{ name: 'good first issue' }],
+          },
+          {
+            number: 15,
+            title: 'PR should be excluded',
+            html_url: 'https://github.com/camp-mentor/dev-toolkit/pull/15',
+            pull_request: { url: 'https://api.github.com/repos/camp-mentor/dev-toolkit/pulls/15' },
+            labels: [],
+          },
+        ]),
+        { status: 200 },
+      );
+    }
+    if (url === 'https://api.github.com/repos/camp-mentor/dev-toolkit/issues' && init.method === 'POST') {
+      createdIssues.push({
+        auth: init.headers?.Authorization,
+        body: JSON.parse(String(init.body)),
+      });
+      return new Response(
+        JSON.stringify({
+          number: 16,
+          html_url: 'https://github.com/camp-mentor/dev-toolkit/issues/16',
+          title: 'Starter docs',
+        }),
+        { status: 201 },
+      );
+    }
+    if (url.endsWith('/rest/v1/rpc/add_mentor_project')) {
+      savedRpcs.push(JSON.parse(String(init.body)));
+      return new Response(JSON.stringify('33333333-3333-4333-8333-333333333333'), { status: 200 });
+    }
+    return new Response('{}', { status: 500 });
+  };
+
+  const handler = createCampHandler({
+    env: {
+      SUPABASE_URL: 'https://example.supabase.co',
+      SUPABASE_ANON_KEY: 'anon-key',
+      SUPABASE_SERVICE_ROLE_KEY: 'service-role-key',
+    },
+    fetchImpl,
+  });
+
+  const inspectRes = await handler(
+    new Request('https://camp.example/api/camp/inspect-repo', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ repo_url: 'https://github.com/camp-mentor/dev-toolkit' }),
+    }),
+  );
+  assert.equal(inspectRes.status, 200);
+  const inspected = await inspectRes.json();
+  assert.equal(inspected.title, 'Dev Toolkit');
+  assert.match(inspected.description, /developer toolkit with automated diagnostics/i);
+  assert.deepEqual(inspected.tech_stack, ['TypeScript', 'CSS', 'cli', 'react']);
+  assert.equal(inspected.deployment_url, 'https://dev-toolkit.example.com');
+  assert.equal(
+    inspected.thumbnail_url,
+    'https://opengraph.githubassets.com/1/camp-mentor/dev-toolkit',
+  );
+  assert.equal(inspected.open_issues.length, 1);
+  assert.equal(inspected.open_issues[0].number, 14);
+
+  // Submitting with create_issue + github_provider_token opens an issue on GitHub and saves its URL
+  const withTokenRes = await handler(
+    new Request('https://camp.example/api/camp/write', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'add_mentor_project',
+        create_issue: true,
+        issue_title: 'Starter docs',
+        github_provider_token: 'gho_mentor_token',
+        input: {
+          repo_url: inspected.repo_url,
+          title: inspected.title,
+          description: inspected.description,
+          domain_id: 'web-dev',
+          tech_stack: inspected.tech_stack,
+          help_needed: 'Write quickstart docs and expand CLI tests.',
+          deployment_url: inspected.deployment_url,
+          thumbnail_url: inspected.thumbnail_url,
+        },
+      }),
+    }),
+  );
+  assert.equal(withTokenRes.status, 200);
+  const withTokenBody = await withTokenRes.json();
+  assert.equal(withTokenBody.created_issue.number, 16);
+  assert.equal(createdIssues[0].auth, 'Bearer gho_mentor_token');
+  assert.match(savedRpcs[0].p_input.help_needed, /Issue #16: https:\/\/github\.com\/camp-mentor\/dev-toolkit\/issues\/16/);
+
+  // Submitting without github_provider_token returns issue_prefill_url fallback
+  const noTokenRes = await handler(
+    new Request('https://camp.example/api/camp/write', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'add_mentor_project',
+        create_issue: true,
+        issue_title: 'Starter docs',
+        input: {
+          repo_url: inspected.repo_url,
+          title: inspected.title,
+          description: inspected.description,
+          domain_id: 'web-dev',
+          tech_stack: inspected.tech_stack,
+          help_needed: 'Write quickstart docs and expand CLI tests.',
+          deployment_url: inspected.deployment_url,
+          thumbnail_url: inspected.thumbnail_url,
+        },
+      }),
+    }),
+  );
+  assert.equal(noTokenRes.status, 200);
+  const noTokenBody = await noTokenRes.json();
+  assert.match(
+    noTokenBody.issue_prefill_url,
+    /^https:\/\/github\.com\/camp-mentor\/dev-toolkit\/issues\/new\?/,
+  );
+});
+
+test('personal mentor repo PR/issue fetch falls back to mentor token, avoids org token, and reports token_required when blocked', async () => {
+  const fetchImpl = async (input, init = {}) => {
+    const url = String(input);
+    const auth = init.headers?.Authorization || '';
+    if (url.endsWith('/rest/v1/rpc/get_my_dashboard')) {
+      // Simulate pre-0005 payload without mentored_projects; projects contains personal repo
+      return new Response(
+        JSON.stringify({
+          projects: [
+            {
+              id: 'proj-personal-2',
+              domain_id: 'web-dev',
+              title: 'Mentor Personal Repo',
+              repo_owner: 'camp-mentor',
+              repo_name: 'personal-app',
+              repo_url: 'https://github.com/camp-mentor/personal-app',
+              source_type: 'mentor_personal',
+              status: 'approved',
+            },
+          ],
+          reviews: [],
+          mentor_assignments: [
+            {
+              user_id: 'mentor-1',
+              domain_id: 'web-dev',
+              domain_name: 'Web Development',
+              github_team_slug: 'web-dev-mentors',
+              github_access_state: 'active',
+              github_access_repos: 0,
+              slots: [],
+            },
+          ],
+          contributions: [],
+          summary: { github_id: 2001, username: 'camp-mentor', merged_prs: 0, projects_count: 0 },
+          total: 0,
+          page: 1,
+          page_size: 25,
+        }),
+        { status: 200 },
+      );
+    }
+    if (url.includes('/rest/v1/projects?select=')) return new Response('[]', { status: 200 });
+    if (url.includes('/rest/v1/domain_slots?select=')) return new Response('[]', { status: 200 });
+    if (url.includes('/rest/v1/camp_settings?select=')) return new Response('[]', { status: 200 });
+    if (url.startsWith('https://api.github.com/search/issues?')) {
+      return new Response(JSON.stringify({ items: [] }), { status: 200 });
+    }
+    if (url.startsWith('https://api.github.com/repos/camp-mentor/personal-app/pulls')) {
+      assert.notEqual(auth, 'Bearer gh-org-only-token', 'must never send org token to personal repo');
+      if (auth !== 'Bearer gho_mentor_token') {
+        return new Response(JSON.stringify({ message: 'Forbidden without mentor token' }), { status: 403 });
+      }
+      return new Response(
+        JSON.stringify([
+          {
+            number: 21,
+            title: 'Fix mobile nav on mentor personal repo',
+            html_url: 'https://github.com/camp-mentor/personal-app/pull/21',
+            created_at: '2026-12-12T15:00:00Z',
+            updated_at: '2026-12-12T15:00:00Z',
+            user: { login: 'student-9', avatar_url: '' },
+            labels: [],
+          },
+        ]),
+        { status: 200 },
+      );
+    }
+    if (url.startsWith('https://api.github.com/repos/camp-mentor/personal-app/issues')) {
+      assert.notEqual(auth, 'Bearer gh-org-only-token', 'must never send org token to personal repo');
+      if (auth !== 'Bearer gho_mentor_token') {
+        return new Response(JSON.stringify({ message: 'Forbidden without mentor token' }), { status: 403 });
+      }
+      return new Response(
+        JSON.stringify([
+          {
+            number: 5,
+            title: 'Add dark mode tokens',
+            html_url: 'https://github.com/camp-mentor/personal-app/issues/5',
+            created_at: '2026-12-12T14:00:00Z',
+            updated_at: '2026-12-12T14:00:00Z',
+            user: { login: 'camp-mentor' },
+            labels: [{ name: 'good first issue' }],
+          },
+        ]),
+        { status: 200 },
+      );
+    }
+    return new Response('{}', { status: 500 });
+  };
+
+  const handler = createCampHandler({
+    env: {
+      SUPABASE_URL: 'https://example.supabase.co',
+      SUPABASE_ANON_KEY: 'anon-key',
+      SUPABASE_SERVICE_ROLE_KEY: 'service-role-key',
+      GITHUB_ORG_TOKEN: 'gh-org-only-token',
+    },
+    fetchImpl,
+  });
+
+  // First load without mentor token reports repo in mentor_token_required_repos and does not cache []
+  const blockedRes = await handler(
+    new Request('https://camp.example/api/camp/read/get_my_dashboard', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt', 'Content-Type': 'application/json' },
+      body: '{}',
+    }),
+  );
+  assert.equal(blockedRes.status, 200);
+  const blockedBody = await blockedRes.json();
+  assert.equal(blockedBody.mentor_open_prs.length, 0);
+  assert.equal(blockedBody.mentor_token_required_repos.length, 1);
+  assert.equal(blockedBody.mentor_token_required_repos[0].repo_name, 'personal-app');
+
+  // Second load with X-GitHub-Provider-Token succeeds immediately with both open PRs and open issues
+  const authedRes = await handler(
+    new Request('https://camp.example/api/camp/read/get_my_dashboard', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer jwt',
+        'Content-Type': 'application/json',
+        'X-GitHub-Provider-Token': 'gho_mentor_token',
+      },
+      body: '{}',
+    }),
+  );
+  assert.equal(authedRes.status, 200);
+  const authedBody = await authedRes.json();
+  assert.equal(authedBody.mentor_token_required_repos.length, 0);
+  assert.equal(authedBody.mentor_open_prs.length, 1);
+  assert.equal(authedBody.mentor_open_prs[0].pr_number, 21);
+  assert.equal(authedBody.mentor_open_issues.length, 1);
+  assert.equal(authedBody.mentor_open_issues[0].issue_number, 5);
+});
+

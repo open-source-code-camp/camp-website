@@ -21,9 +21,22 @@ export function AuthCallback() {
       setError('This sign-in link is incomplete or expired. Please start again from the camp.');
       return;
     }
-    void supabase.auth.exchangeCodeForSession(code).then(({ error: authError }) => {
-      if (authError) setError(authError.message);
-      else navigate('/dashboard', { replace: true });
+    void supabase.auth.exchangeCodeForSession(code).then(({ data, error: authError }) => {
+      if (authError) {
+        setError(authError.message);
+        return;
+      }
+      const openModal = params.get('open');
+      if (params.get('issue_scope') === '1' && data?.session?.provider_token) {
+        try {
+          sessionStorage.setItem('oscc-gh-issue-token', data.session.provider_token);
+          sessionStorage.setItem('oscc-gh-issue-scope', '1');
+        } catch { /* Ignore storage quota failures. */ }
+      }
+      const target = openModal === 'add-mentor-repo'
+        ? '/dashboard?open=add-mentor-repo'
+        : '/dashboard';
+      navigate(target, { replace: true });
     });
   }, [navigate]);
   return (

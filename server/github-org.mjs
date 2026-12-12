@@ -4,10 +4,33 @@ import { safeExternalUrl } from './validation.mjs';
 export const SLOT_ALLOCATION_LABEL = 'slot-allocation';
 
 export class GitHubOrgError extends Error {
-  constructor(status, message) {
+  constructor(status, message, code = '') {
     super(message);
     this.status = status;
+    this.code = code;
   }
+}
+
+async function fetchGitHubWithPublicFallback({
+  url,
+  token = '',
+  accept = '',
+  fetchImpl = globalThis.fetch,
+  signal,
+}) {
+  const reqSignal = signal ?? AbortSignal.timeout(10_000);
+  const makeHeaders = (authToken) => ({
+    ...ghHeaders(authToken),
+    ...(accept ? { Accept: accept } : {}),
+  });
+  let res = await fetchImpl(url, { headers: makeHeaders(token), signal: reqSignal });
+  if (token && (res.status === 401 || res.status === 403 || res.status === 404)) {
+    const publicRes = await fetchImpl(url, { headers: makeHeaders(''), signal: reqSignal }).catch(
+      () => null,
+    );
+    if (publicRes && publicRes.ok) return publicRes;
+  }
+  return res;
 }
 
 export function hasSlotAllocationLabel(pull) {
@@ -165,7 +188,7 @@ export async function createOrGetSlotRepo({
   };
 }
 
-export async function listSlotPullRequests({
+export async function listSlotPullRequestsStatus({
   owner,
   repo,
   token,
@@ -173,13 +196,51 @@ export async function listSlotPullRequests({
   fetchImpl = globalThis.fetch,
   signal,
 }) {
-  const res = await fetchImpl(
-    `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls?state=${encodeURIComponent(state)}&sort=created&direction=asc&per_page=50`,
-    { headers: ghHeaders(token), signal: signal ?? AbortSignal.timeout(10_000) },
-  );
-  if (!res.ok) return [];
+  const url = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls?state=${encodeURIComponent(state)}&sort=created&direction=asc&per_page=50`;
+  const res = await fetchGitHubWithPublicFallback({ url, token, fetchImpl, signal });
+  if (!res.ok) {
+    const body = await readJson(res);
+    return {
+      ok: false,
+      status: res.status,
+      needsToken: res.status === 401 || res.status === 403 || res.status === 404,
+      error: body?.message || `GitHub pull request lookup failed (${res.status}).`,
+      items: [],
+    };
+  }
   const data = await readJson(res);
-  return Array.isArray(data) ? data : [];
+  return { ok: true, status: res.status, needsToken: false, items: Array.isArray(data) ? data : [] };
+}
+
+export async function listSlotPullRequests(options) {
+  const result = await listSlotPullRequestsStatus(options);
+  return result.items;
+}
+
+export async function listRepoOpenIssuesStatus({
+  owner,
+  repo,
+  token,
+  fetchImpl = globalThis.fetch,
+  signal,
+}) {
+  const url = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues?state=open&per_page=25`;
+  const res = await fetchGitHubWithPublicFallback({ url, token, fetchImpl, signal });
+  if (!res.ok) {
+    const body = await readJson(res);
+    return {
+      ok: false,
+      status: res.status,
+      needsToken: res.status === 401 || res.status === 403 || res.status === 404,
+      error: body?.message || `GitHub issue lookup failed (${res.status}).`,
+      items: [],
+    };
+  }
+  const data = await readJson(res);
+  const items = (Array.isArray(data) ? data : []).filter(
+    (item) => item && !item.pull_request && Number(item.number) > 0,
+  );
+  return { ok: true, status: res.status, needsToken: false, items };
 }
 
 export async function getPullRequest({
@@ -513,4 +574,268 @@ export async function searchUserPullRequests({
   if (!res.ok) return [];
   const data = await readJson(res);
   return Array.isArray(data?.items) ? data.items : [];
+}
+
+export async function getTeamMembershipState({
+  org,
+  teamSlug,
+  username,
+  token,
+  fetchImpl = globalThis.fetch,
+  signal,
+}) {
+  if (!token || !org || !teamSlug || !username) {
+    return { ok: false, state: 'unknown', status: 0 };
+  }
+  const res = await fetchImpl(
+    `https://api.github.com/orgs/${encodeURIComponent(org)}/teams/${encodeURIComponent(teamSlug)}/memberships/${encodeURIComponent(username)}`,
+    { headers: ghHeaders(token), signal: signal ?? AbortSignal.timeout(10_000) },
+  );
+  if (res.status === 404) return { ok: true, state: 'none', status: 404 };
+  if (!res.ok) return { ok: false, state: 'unknown', status: res.status };
+  const body = await readJson(res);
+  return {
+    ok: true,
+    state: body?.state === 'active' ? 'active' : 'pending',
+    status: res.status,
+  };
+}
+
+export async function isRepoCollaborator({
+  owner,
+  repo,
+  username,
+  token,
+  fetchImpl = globalThis.fetch,
+  signal,
+}) {
+  if (!token || !owner || !repo || !username) return false;
+  const res = await fetchImpl(
+    `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/collaborators/${encodeURIComponent(username)}`,
+    { headers: ghHeaders(token), signal: signal ?? AbortSignal.timeout(10_000) },
+  );
+  return res.status === 204;
+}
+
+export function formatRepoTitle(repoName) {
+  const words = String(repoName || '')
+    .replace(/[-_]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!words) return 'Camp Project';
+  return words
+    .split(' ')
+    .map((w) => (w ? w[0].toUpperCase() + w.slice(1) : ''))
+    .join(' ')
+    .slice(0, 100);
+}
+
+export function summarizeReadme(rawMarkdown) {
+  if (typeof rawMarkdown !== 'string' || !rawMarkdown.trim()) return '';
+  const cleaned = rawMarkdown
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/^#{1,6}\s+.*$/gm, ' ')
+    .replace(/[`*_~>|]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned.slice(0, 600).trim();
+}
+
+export function buildNewIssueUrl({ owner, repo, title, body }) {
+  const params = new URLSearchParams();
+  if (title) params.set('title', String(title).slice(0, 120));
+  if (body) params.set('body', String(body).slice(0, 1000));
+  return `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues/new?${params.toString()}`;
+}
+
+export async function inspectGitHubRepository({
+  owner,
+  repo,
+  token,
+  fetchImpl = globalThis.fetch,
+  signal,
+}) {
+  const baseUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+  const reqSignal = signal ?? AbortSignal.timeout(10_000);
+
+  const [repoRes, langRes, issuesRes] = await Promise.all([
+    fetchGitHubWithPublicFallback({ url: baseUrl, token, fetchImpl, signal: reqSignal }),
+    fetchGitHubWithPublicFallback({
+      url: `${baseUrl}/languages`,
+      token,
+      fetchImpl,
+      signal: reqSignal,
+    }).catch(() => null),
+    fetchGitHubWithPublicFallback({
+      url: `${baseUrl}/issues?state=open&per_page=15`,
+      token,
+      fetchImpl,
+      signal: reqSignal,
+    }).catch(() => null),
+  ]);
+
+  if (repoRes.status === 401 || repoRes.status === 403) {
+    throw new GitHubOrgError(
+      403,
+      'GitHub needs a personal mentor access token to inspect this repository.',
+      'GITHUB_TOKEN_REQUIRED',
+    );
+  }
+  if (repoRes.status === 404) {
+    throw new GitHubOrgError(
+      400,
+      'Repository not found. Make sure it is public or authorize GitHub access.',
+      token ? '' : 'GITHUB_TOKEN_REQUIRED',
+    );
+  }
+  if (repoRes.status === 429) {
+    throw new GitHubOrgError(503, 'GitHub verification is temporarily rate limited. Please retry.');
+  }
+  if (!repoRes.ok) {
+    throw new GitHubOrgError(503, 'Could not inspect this GitHub repository right now.');
+  }
+
+  const repoData = await readJson(repoRes);
+  if (!repoData) {
+    throw new GitHubOrgError(503, 'GitHub returned an empty repository payload.');
+  }
+
+  let description = String(repoData.description || '').trim();
+  if (description.length < 40) {
+    const readmeRes = await fetchGitHubWithPublicFallback({
+      url: `${baseUrl}/readme`,
+      token,
+      accept: 'application/vnd.github.raw+json',
+      fetchImpl,
+      signal: reqSignal,
+    }).catch(() => null);
+    if (readmeRes?.ok) {
+      const readmeText = await readmeRes.text().catch(() => '');
+      const summary = summarizeReadme(readmeText);
+      if (summary) {
+        description = description && !summary.toLowerCase().includes(description.toLowerCase())
+          ? `${description} — ${summary}`.slice(0, 600)
+          : summary;
+      }
+    }
+  }
+
+  const langsObj = langRes?.ok ? await readJson(langRes) : null;
+  const languages = langsObj && typeof langsObj === 'object'
+    ? Object.entries(langsObj)
+      .sort((a, b) => Number(b[1]) - Number(a[1]))
+      .map(([name]) => name)
+    : [];
+  const topics = Array.isArray(repoData.topics) ? repoData.topics : [];
+  const tech_stack = [];
+  const seenTech = new Set();
+  for (const candidate of [repoData.language, ...languages, ...topics]) {
+    const clean = String(candidate || '').trim().slice(0, 30);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seenTech.has(key)) continue;
+    seenTech.add(key);
+    tech_stack.push(clean);
+    if (tech_stack.length >= 10) break;
+  }
+
+  const rawIssues = issuesRes?.ok ? await readJson(issuesRes) : [];
+  const open_issues = (Array.isArray(rawIssues) ? rawIssues : [])
+    .filter((item) => item && !item.pull_request && Number(item.number) > 0)
+    .map((item) => ({
+      number: Number(item.number),
+      title: String(item.title || '').trim(),
+      html_url: String(item.html_url || ''),
+      labels: (Array.isArray(item.labels) ? item.labels : [])
+        .map((l) => (typeof l === 'string' ? l : l?.name || ''))
+        .filter(Boolean),
+    }));
+
+  const preferredIssues = [
+    ...open_issues.filter((i) =>
+      i.labels.some((l) => ['good first issue', 'help wanted'].includes(l.toLowerCase()))
+    ),
+    ...open_issues.filter((i) =>
+      !i.labels.some((l) => ['good first issue', 'help wanted'].includes(l.toLowerCase()))
+    ),
+  ].slice(0, 3);
+
+  const help_needed_suggestion = preferredIssues.length > 0
+    ? preferredIssues.map((i) => `#${i.number} ${i.title} (${i.html_url})`).join('\n').slice(0, 1000)
+    : '';
+
+  const ownerLogin = repoData.owner?.login || owner;
+  const actualName = repoData.name || repo;
+  const homepage = String(repoData.homepage || '').trim();
+
+  return {
+    repo_url: String(repoData.html_url || `https://github.com/${ownerLogin}/${actualName}`),
+    owner_login: ownerLogin,
+    owner_id: Number(repoData.owner?.id || 0),
+    repo_name: actualName,
+    private: Boolean(repoData.private),
+    archived: Boolean(repoData.archived),
+    disabled: Boolean(repoData.disabled),
+    title: formatRepoTitle(actualName),
+    description,
+    tech_stack,
+    deployment_url: safeExternalUrl(homepage) ? homepage : '',
+    thumbnail_url: `https://opengraph.githubassets.com/1/${encodeURIComponent(ownerLogin)}/${encodeURIComponent(actualName)}`,
+    open_issues,
+    help_needed_suggestion,
+  };
+}
+
+export async function createRepoIssue({
+  owner,
+  repo,
+  title,
+  body,
+  labels = ['help wanted', 'good first issue'],
+  token,
+  fetchImpl = globalThis.fetch,
+  signal,
+}) {
+  if (!token) {
+    return { ok: false, status: 0, error: 'Missing GitHub authorization token.' };
+  }
+  const url = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues`;
+  const reqSignal = signal ?? AbortSignal.timeout(10_000);
+  const send = (withLabels) =>
+    fetchImpl(url, {
+      method: 'POST',
+      headers: {
+        ...ghHeaders(token),
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        title,
+        body,
+        ...(withLabels && labels?.length ? { labels } : {}),
+      }),
+      signal: reqSignal,
+    });
+
+  let res = await send(true);
+  if (res.status === 422 && labels?.length) {
+    res = await send(false);
+  }
+  const data = await readJson(res);
+  if (!res.ok || !data?.html_url) {
+    return {
+      ok: false,
+      status: res.status,
+      error: data?.message || `Could not create GitHub issue (${res.status}).`,
+    };
+  }
+  return {
+    ok: true,
+    number: Number(data.number),
+    html_url: String(data.html_url),
+    title: String(data.title || title),
+  };
 }

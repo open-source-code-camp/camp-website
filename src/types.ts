@@ -3,6 +3,11 @@ export type ProjectStatus = 'pending' | 'changes_requested' | 'approved' | 'reje
 export type ProjectSourceType = 'org_slot' | 'mentor_personal';
 export type ReviewDecision = Exclude<ProjectStatus, 'pending'>;
 export type Role = 'participant' | 'mentor' | 'admin';
+export type PortalView = 'mentor' | 'contributor';
+export interface DailyContribution {
+  date: string;
+  count: number;
+}
 export interface Domain {
   id: DomainId;
   name: string;
@@ -171,6 +176,49 @@ export interface OpenContributionPr {
   html_url: string;
   created_at: string;
 }
+export interface MentorRepoOpenPr {
+  repo_kind: 'open_slot' | 'booked_slot' | 'mentor_personal';
+  slot_id?: string;
+  slot_number?: number | null;
+  project_id?: string;
+  project_title?: string;
+  domain_id: DomainId;
+  repo_owner: string;
+  repo_name: string;
+  repo_url: string;
+  pr_number: number;
+  title: string;
+  html_url: string;
+  created_at: string;
+  updated_at?: string;
+  user_login: string;
+  user_avatar?: string;
+  is_slot_allocation: boolean;
+}
+export interface MentorRepoOpenIssue {
+  repo_kind: 'open_slot' | 'booked_slot' | 'mentor_personal';
+  slot_id?: string;
+  slot_number?: number | null;
+  project_id?: string;
+  project_title?: string;
+  domain_id: DomainId;
+  repo_owner: string;
+  repo_name: string;
+  repo_url: string;
+  issue_number: number;
+  title: string;
+  html_url: string;
+  created_at: string;
+  updated_at?: string;
+  user_login: string;
+  labels: string[];
+}
+export interface MentorTokenRequiredRepo {
+  repo_owner: string;
+  repo_name: string;
+  repo_url: string;
+  reason: string;
+}
 export interface CampData {
   domains: Domain[];
   projects: Project[];
@@ -192,6 +240,37 @@ export interface ProposalInput {
   help_needed: string;
   deployment_url: string;
   thumbnail_url?: string;
+}
+export interface GitHubRepoOpenIssue {
+  number: number;
+  title: string;
+  html_url: string;
+  labels: string[];
+}
+export interface InspectedRepoDetails {
+  repo_url: string;
+  owner_login: string;
+  owner_id: number;
+  repo_name: string;
+  private: boolean;
+  archived: boolean;
+  disabled: boolean;
+  title: string;
+  description: string;
+  tech_stack: string[];
+  deployment_url: string;
+  thumbnail_url: string;
+  open_issues: GitHubRepoOpenIssue[];
+  help_needed_suggestion: string;
+}
+export interface AddMentorProjectOptions {
+  create_issue?: boolean;
+  issue_title?: string;
+}
+export interface AddMentorProjectResult {
+  project_id?: string;
+  created_issue?: { number: number; html_url: string; title: string };
+  issue_prefill_url?: string;
 }
 export interface SyncHealth {
   last_complete_sync_at: string | null;
@@ -251,19 +330,38 @@ export interface ContributorResult {
   registered: boolean;
   summary: ContributionSummary;
   contributions: Activity[];
+  daily_contributions?: DailyContribution[];
   total: number;
   page: number;
   page_size: number;
 }
+export interface MentorDashboardSlot {
+  id?: string;
+  status?: 'open' | 'booked';
+  repo_owner: string;
+  repo_name: string;
+  repo_url: string;
+  slot_number: number;
+  booked_project_id?: string | null;
+  booked_by_login?: string;
+  booked_project_title?: string;
+}
 export interface MentorDashboardAssignment extends MentorAssignment {
   domain_name: string;
-  slots: Array<{ repo_owner: string; repo_name: string; repo_url: string; slot_number: number }>;
+  slots: MentorDashboardSlot[];
 }
 export interface DashboardResult {
   projects: Project[];
+  mentored_projects?: Project[];
   reviews: ProjectReview[];
   contributions: Activity[];
+  daily_contributions?: DailyContribution[];
+  mentor_daily_contributions?: DailyContribution[];
+  camp_daily_contributions?: DailyContribution[];
   mentor_assignments?: MentorDashboardAssignment[];
+  mentor_open_prs?: MentorRepoOpenPr[];
+  mentor_open_issues?: MentorRepoOpenIssue[];
+  mentor_token_required_repos?: MentorTokenRequiredRepo[];
   open_slot_prs?: OpenSlotPr[];
   open_contributions?: OpenContributionPr[];
   summary: ContributionSummary;
@@ -275,6 +373,9 @@ export interface ReviewResult {
   projects: Project[];
   domains: Domain[];
   slots?: DomainSlot[];
+  repo_open_prs?: MentorRepoOpenPr[];
+  repo_open_issues?: MentorRepoOpenIssue[];
+  mentor_token_required_repos?: MentorTokenRequiredRepo[];
   total: number;
   page: number;
   page_size: number;

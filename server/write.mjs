@@ -1,7 +1,9 @@
 import {
   addUserToOrgTeam,
+  buildNewIssueUrl,
   closeCompetingSlotPullRequests,
   createOrGetSlotRepo,
+  createRepoIssue,
   ensureDomainMentorTeam,
   getPullRequest,
   GitHubOrgError,
@@ -608,12 +610,59 @@ export async function handleCampWrite({
     case 'add_mentor_project': {
       const clean = cleanProjectInput(body.input);
       const repo = await verifyPersonalGitHubRepo(body.input.repo_url);
+      let createdIssue = null;
+      let issuePrefillUrl = '';
+      if (body.create_issue === true) {
+        const issueTitle = text(
+          typeof body.issue_title === 'string' && body.issue_title.trim()
+            ? body.issue_title
+            : `Good first contribution: ${clean.title}`,
+          'Issue title',
+          3,
+          120,
+        );
+        const ownerLogin = repo.owner?.login || parseRepository(body.input.repo_url).owner;
+        const repoName = repo.name || parseRepository(body.input.repo_url).name;
+        issuePrefillUrl = buildNewIssueUrl({
+          owner: ownerLogin,
+          repo: repoName,
+          title: issueTitle,
+          body: clean.help_needed,
+        });
+        const providerToken = typeof body.github_provider_token === 'string'
+          ? body.github_provider_token.trim()
+          : '';
+        if (providerToken) {
+          const created = await createRepoIssue({
+            owner: ownerLogin,
+            repo: repoName,
+            title: issueTitle,
+            body: clean.help_needed,
+            token: providerToken,
+            fetchImpl,
+            signal,
+          }).catch(() => ({ ok: false }));
+          if (created.ok) {
+            createdIssue = {
+              number: created.number,
+              html_url: created.html_url,
+              title: created.title,
+            };
+            const suffix = `\nIssue #${created.number}: ${created.html_url}`;
+            clean.help_needed = `${clean.help_needed}${suffix}`.slice(0, 1000);
+          }
+        }
+      }
       const id = await service.rpc('add_mentor_project', {
         p_actor: actor,
         p_input: clean,
         p_repository: repo,
       });
-      return { project_id: id };
+      return {
+        project_id: id,
+        ...(createdIssue ? { created_issue: createdIssue } : {}),
+        ...(issuePrefillUrl && !createdIssue ? { issue_prefill_url: issuePrefillUrl } : {}),
+      };
     }
     case 'provision_slots': {
       const domainId = domain(body.domain_id);

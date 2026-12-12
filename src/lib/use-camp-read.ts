@@ -20,7 +20,7 @@ export function useCampRead<N extends keyof ReadResults>(
 ) {
   const camp = useCamp();
   const argsKey = JSON.stringify(args);
-  const requestKey = JSON.stringify([name, argsKey, camp.user?.id]);
+  const requestKey = JSON.stringify([name, argsKey, camp.user?.id, camp.issueToken || '']);
   const [state, setState] = useState<
     { key: string; data: ReadResults[N] | null; loading: boolean; error: string }
   >({ key: '', data: null, loading: false, error: '' });
@@ -104,6 +104,7 @@ export function useCampRead<N extends keyof ReadResults>(
       async (signal, gen) => {
         const result = await fetchCampRead(name, parsedArgs, {
           accessToken: camp.accessToken,
+          githubProviderToken: camp.issueToken,
           signal,
           force,
         });

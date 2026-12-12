@@ -243,4 +243,88 @@ describe('camp preview workflows', () => {
       expect(screen.getByText(/Slot #3 booked for @camp-builder/)).toBeTruthy()
     );
   });
+  it('renders a 2-section mentor nav without starter quests, toggles mentor/contributor views, and shows a 30-day grid across all roles', () => {
+    window.history.replaceState({}, '', '/dashboard');
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: 'Explore preview workspace' }));
+
+    // Participant / contributor sees 30-day contribution grid and full nav
+    const nav = screen.getByRole('navigation', { name: 'Main navigation' });
+    expect(within(nav).getByRole('link', { name: 'Starter quests' })).toBeTruthy();
+    const contributorGrid = screen.getByRole('grid', { name: /Last 30 days daily contribution activity/ });
+    expect(contributorGrid.querySelectorAll('button[data-date]')).toHaveLength(30);
+
+    // Mentor portal defaults to 2-link nav (Projects & My camp), hides Starter quests, shows repos, open PRs, and 30-day grid
+    fireEvent.change(screen.getByRole('combobox', { name: 'View as' }), {
+      target: { value: 'mentor' },
+    });
+    expect(within(nav).getAllByRole('link').map((el) => el.textContent)).toEqual([
+      'Projects',
+      'My camp',
+    ]);
+    expect(within(nav).queryByRole('link', { name: 'Starter quests' })).toBeNull();
+    expect(screen.getByRole('heading', { name: 'Repositories you mentor' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Your personal mentor repos' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: /Open pull requests .*across your repos/ })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: /Mentor review queue/ })).toBeTruthy();
+    expect(
+      screen.getByRole('grid', { name: /Last 30 days daily contribution activity/ })
+        .querySelectorAll('button[data-date]'),
+    ).toHaveLength(30);
+
+    // Mentor can toggle to Contributor view and back
+    fireEvent.click(screen.getByRole('button', { name: 'Contributor view' }));
+    expect(within(nav).getByRole('link', { name: 'Starter quests' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Your patch of the world' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Mentor view' }));
+    expect(within(nav).queryByRole('link', { name: 'Starter quests' })).toBeNull();
+
+    // Organizer / admin also sees the 30-day daily contribution grid in My camp
+    fireEvent.change(screen.getByRole('combobox', { name: 'View as' }), {
+      target: { value: 'admin' },
+    });
+    expect(
+      screen.getByRole('grid', { name: /Last 30 days daily contribution activity/ })
+        .querySelectorAll('button[data-date]'),
+    ).toHaveLength(30);
+  });
+  it('autofills mentor repository details from a GitHub URL and supports issue linking/creation', async () => {
+    window.history.replaceState({}, '', '/dashboard');
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: 'Explore preview workspace' }));
+    fireEvent.change(screen.getByRole('combobox', { name: 'View as' }), {
+      target: { value: 'mentor' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Add mentor repository' }));
+
+    const dialog = screen.getByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText(/GitHub repository URL/), {
+      target: { value: 'https://github.com/camp-mentor/auto-starter' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Fetch from GitHub' }));
+
+    await waitFor(() =>
+      expect((within(dialog).getByLabelText('Project name') as HTMLInputElement).value).toBe(
+        'Auto Starter',
+      )
+    );
+    expect(
+      (within(dialog).getByLabelText(/What are you building/) as HTMLTextAreaElement).value,
+    ).toContain('Auto Starter');
+    expect(
+      within(dialog).getByRole('button', { name: '#2 Improve accessibility and keyboard shortcuts' }),
+    ).toBeTruthy();
+
+    fireEvent.click(
+      within(dialog).getByLabelText(/Also open a GitHub issue on this repository/),
+    );
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Link mentor repository' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(screen.getByRole('heading', { name: 'Auto Starter' })).toBeTruthy();
+    expect(screen.getByRole('status').textContent).toContain('GitHub issue #101 created');
+
+    fireEvent.click(screen.getByRole('button', { name: /Open issues \(/ }));
+    expect(screen.getByText(/#1 Add starter documentation & tests/)).toBeTruthy();
+  });
 });

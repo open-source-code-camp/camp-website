@@ -191,16 +191,30 @@ export function previewRead<N extends keyof ReadResults>(
           };
         }
       }
+      const buildDaily = (rows: typeof eligible) => {
+        const counts = new Map<string, number>();
+        const cutoff = new Date();
+        cutoff.setUTCHours(0, 0, 0, 0);
+        cutoff.setUTCDate(cutoff.getUTCDate() - 29);
+        const cutoffIso = cutoff.toISOString().slice(0, 10);
+        for (const r of rows) {
+          const day = String(r.merged_at || '').slice(0, 10);
+          if (day >= cutoffIso) counts.set(day, (counts.get(day) || 0) + 1);
+        }
+        return Array.from(counts.entries())
+          .sort((a, b) => a[0].localeCompare(b[0]))
+          .map(([date, count]) => ({ date, count }));
+      };
+      const mineActivity = eligible.filter((c) => c.github_user_id === p?.github_id);
       const activity = paged(
-        eligible.filter((c) => c.github_user_id === p?.github_id).sort((a, b) =>
-          b.merged_at.localeCompare(a.merged_at)
-        ),
+        [...mineActivity].sort((a, b) => b.merged_at.localeCompare(a.merged_at)),
       );
       result = {
         profile: p ?? null,
         registered,
         summary: summaryFor(p?.github_id ?? 0, p?.username || ''),
         contributions: activity.items,
+        daily_contributions: buildDaily(mineActivity),
         total: activity.total,
         page,
         page_size: size,
@@ -209,36 +223,109 @@ export function previewRead<N extends keyof ReadResults>(
     }
     case 'get_my_dashboard': {
       if (!user) throw new Error('Sign in to see your dashboard.');
-      const mine = projects.filter((p) => p.owner_id === user.id).sort((a, b) =>
-        b.created_at.localeCompare(a.created_at)
-      );
+      const buildDaily = (rows: typeof eligible) => {
+        const counts = new Map<string, number>();
+        const cutoff = new Date();
+        cutoff.setUTCHours(0, 0, 0, 0);
+        cutoff.setUTCDate(cutoff.getUTCDate() - 29);
+        const cutoffIso = cutoff.toISOString().slice(0, 10);
+        for (const r of rows) {
+          const day = String(r.merged_at || '').slice(0, 10);
+          if (day >= cutoffIso) counts.set(day, (counts.get(day) || 0) + 1);
+        }
+        return Array.from(counts.entries())
+          .sort((a, b) => a[0].localeCompare(b[0]))
+          .map(([date, count]) => ({ date, count }));
+      };
+      const mine = projects.filter((p) => p.owner_id === user.id || p.github_owner_id === user.github_id)
+        .sort((a, b) => b.created_at.localeCompare(a.created_at));
+      const userContributions = eligible.filter((c) => c.github_user_id === user.github_id);
       const activity = paged(
-        eligible.filter((c) => c.github_user_id === user.github_id).sort((a, b) =>
-          b.merged_at.localeCompare(a.merged_at)
-        ),
+        [...userContributions].sort((a, b) => b.merged_at.localeCompare(a.merged_at)),
       );
-      const mentor_assignments = data.mentors
-        .filter((m) => m.user_id === user.id)
-        .map((m) => ({
-          ...m,
-          github_team_slug: m.github_team_slug || `${m.domain_id}-mentors`,
-          github_access_state: m.github_access_state || 'active',
-          github_access_repos: slots.filter((s) => s.domain_id === m.domain_id).length,
-          domain_name: domains.find((d) => d.id === m.domain_id)?.name || m.domain_id,
-          slots: slots
-            .filter((s) => s.domain_id === m.domain_id)
-            .map((s) => ({
-              repo_owner: s.repo_owner,
-              repo_name: s.repo_name,
-              repo_url: s.repo_url,
-              slot_number: s.slot_number,
-            })),
+      const userAssignments = data.mentors.filter((m) => m.user_id === user.id);
+      const mentorDomainSet = new Set(userAssignments.map((m) => m.domain_id));
+      const mentored_projects = projects.filter((p) =>
+        p.status === 'approved' &&
+        (mentorDomainSet.has(p.domain_id) || p.mentor_id === user.id ||
+          (p.owner_id === user.id && p.source_type === 'mentor_personal'))
+      );
+      const mentor_assignments = userAssignments.map((m) => ({
+        ...m,
+        github_team_slug: m.github_team_slug || `${m.domain_id}-mentors`,
+        github_access_state: m.github_access_state || 'active',
+        github_access_repos: slots.filter((s) => s.domain_id === m.domain_id).length,
+        domain_name: domains.find((d) => d.id === m.domain_id)?.name || m.domain_id,
+        slots: slots
+          .filter((s) => s.domain_id === m.domain_id)
+          .map((s) => ({
+            id: s.id,
+            status: s.status,
+            repo_owner: s.repo_owner,
+            repo_name: s.repo_name,
+            repo_url: s.repo_url,
+            slot_number: s.slot_number,
+            booked_project_id: s.booked_project_id,
+            booked_by_login: s.booked_by_login,
+            booked_project_title: projects.find((p) => p.id === s.booked_project_id)?.title || '',
+          })),
+      }));
+      const mentor_open_prs = slots
+        .filter((s) => mentorDomainSet.has(s.domain_id))
+        .flatMap((s) =>
+          (s.open_prs || []).map((pr) => ({
+            repo_kind: s.status === 'booked' ? ('booked_slot' as const) : ('open_slot' as const),
+            slot_id: s.id,
+            slot_number: s.slot_number,
+            project_id: s.booked_project_id || undefined,
+            project_title: projects.find((p) => p.id === s.booked_project_id)?.title || s.repo_name,
+            domain_id: s.domain_id,
+            repo_owner: s.repo_owner,
+            repo_name: s.repo_name,
+            repo_url: s.repo_url,
+            pr_number: pr.number,
+            title: pr.title,
+            html_url: pr.html_url,
+            created_at: pr.created_at,
+            updated_at: pr.updated_at,
+            user_login: pr.user_login,
+            user_avatar: pr.user_avatar,
+            is_slot_allocation: pr.is_slot_allocation,
+          }))
+        );
+      const mentor_open_issues = mentored_projects
+        .filter((p) => p.source_type === 'mentor_personal')
+        .map((p) => ({
+          repo_kind: 'mentor_personal' as const,
+          project_id: p.id,
+          project_title: p.title,
+          domain_id: p.domain_id,
+          repo_owner: p.repo_owner,
+          repo_name: p.repo_name,
+          repo_url: p.repo_url,
+          issue_number: 1,
+          title: 'Add starter documentation & tests',
+          html_url: `${p.repo_url}/issues/1`,
+          created_at: p.created_at,
+          updated_at: p.created_at,
+          user_login: p.repo_owner,
+          labels: ['good first issue'],
         }));
+      const mentorRepoIds = new Set(mentored_projects.map((p) => p.id));
       result = {
         projects: mine,
+        mentored_projects,
         reviews: data.reviews.filter((r) => mine.some((p) => p.id === r.project_id)),
         contributions: activity.items,
+        daily_contributions: buildDaily(userContributions),
+        mentor_daily_contributions: buildDaily(
+          eligible.filter((c) => mentorRepoIds.has(c.project_id)),
+        ),
+        camp_daily_contributions: role === 'admin' ? buildDaily(eligible) : [],
         mentor_assignments,
+        mentor_open_prs,
+        mentor_open_issues,
+        mentor_token_required_repos: [],
         open_slot_prs: [],
         open_contributions: [],
         summary: summaryFor(user.github_id, user.username),

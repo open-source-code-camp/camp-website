@@ -9,16 +9,20 @@ import {
 } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import type {
+  AddMentorProjectOptions,
+  AddMentorProjectResult,
   CampData,
   CampSettings,
   DomainId,
+  InspectedRepoDetails,
+  PortalView,
   Profile,
   ProposalInput,
   ReviewDecision,
   Role,
 } from '../types';
 import { DEMO_KEY, domains, initialDemo, loadDemo } from '../lib/demo';
-import { fetchCampBootstrap, invokeCampWrite } from '../lib/camp-api';
+import { fetchCampBootstrap, inspectGitHubRepo, invokeCampWrite } from '../lib/camp-api';
 import { invalidateCampCache } from '../lib/read-cache';
 import { configurationError, isLive, supabase } from '../lib/supabase';
 import { parseRepository, slotsUsed } from '../lib/rules';
@@ -52,7 +56,10 @@ interface CampContextValue {
   revision: number;
   user: Profile | null;
   accessToken?: string;
+  issueToken: string;
   role: Role;
+  portalView: PortalView;
+  setPortalView: (view: PortalView) => void;
   loading: boolean;
   error: string;
   toast: string;
@@ -60,13 +67,19 @@ interface CampContextValue {
   notify: (message: string) => void;
   refresh: () => Promise<void>;
   signIn: () => Promise<void>;
+  requestIssueAccess: (openModal?: string) => Promise<void>;
+  hasIssuePermission: boolean;
   signOut: () => Promise<void>;
+  inspectRepo: (repoUrl: string) => Promise<InspectedRepoDetails>;
   enterPreview: (role?: Role) => void;
   changePreviewRole: (role: Role) => void;
   resetPreview: () => void;
   simulateMerge: () => void;
   submit: (input: ProposalInput) => Promise<void>;
-  addMentorProject: (input: ProposalInput) => Promise<void>;
+  addMentorProject: (
+    input: ProposalInput,
+    options?: AddMentorProjectOptions,
+  ) => Promise<AddMentorProjectResult>;
   provisionSlots: (domain: DomainId, count: number) => Promise<void>;
   bookSlotPr: (slotId: string, prNumber: number) => Promise<void>;
   syncSlots: (domain?: DomainId) => Promise<void>;
@@ -86,6 +99,7 @@ export function CampProvider({ children }: { children: ReactNode }) {
   const [data, setData] = useState<CampData>(() => isLive ? emptyData : loadDemo());
   const [session, setSession] = useState<Session | null>(null);
   const [previewRole, setPreviewRole] = useState<Role | null>(null);
+  const [mentorViewOverride, setMentorViewOverride] = useState<PortalView | null>(null);
   const [loading, setLoading] = useState(isLive && Boolean(supabase));
   const [authReady, setAuthReady] = useState(!supabase);
   const [revision, setRevision] = useState(0);
@@ -117,6 +131,14 @@ export function CampProvider({ children }: { children: ReactNode }) {
       if (active) {
         setSession(next);
         setAuthReady(true);
+        if (next?.provider_token) {
+          try {
+            if (sessionStorage.getItem('oscc-gh-issue-scope') === '1') {
+              sessionStorage.setItem('oscc-gh-issue-token', next.provider_token);
+              setIssueToken(next.provider_token);
+            }
+          } catch { /* Ignore storage failures. */ }
+        }
       }
     });
     return () => {
@@ -176,6 +198,7 @@ export function CampProvider({ children }: { children: ReactNode }) {
       ? 'mentor'
       : 'participant'
     : previewRole ?? 'participant';
+  const portalView: PortalView = role === 'mentor' ? (mentorViewOverride ?? 'mentor') : 'contributor';
   const user = isLive
     ? data.profiles.find((p) => p.id === session?.user.id) ?? null
     : previewRole
@@ -276,15 +299,75 @@ export function CampProvider({ children }: { children: ReactNode }) {
     if (!next.profiles.some((p) => p.id === actor.id)) next.profiles.push(actor);
     savePreview(next);
   };
-  const addMentorProject = async (input: ProposalInput) => {
+  const [issueToken, setIssueToken] = useState<string>(() => {
+    try {
+      return sessionStorage.getItem('oscc-gh-issue-scope') === '1'
+        ? sessionStorage.getItem('oscc-gh-issue-token') || ''
+        : '';
+    } catch {
+      return '';
+    }
+  });
+  const hasIssuePermission = !isLive || Boolean(issueToken);
+
+  const inspectRepo = async (repoUrl: string): Promise<InspectedRepoDetails> => {
+    const repository = parseRepository(repoUrl);
+    if (isLive) {
+      return inspectGitHubRepo(repository.url, session?.access_token, issueToken);
+    }
+    const niceTitle = repository.name
+      .replace(/[-_]+/g, ' ')
+      .replace(/\b\w/g, (c) => c.toUpperCase());
+    return {
+      repo_url: repository.url,
+      owner_login: repository.owner,
+      owner_id: user?.github_id || 0,
+      repo_name: repository.name,
+      private: false,
+      archived: false,
+      disabled: false,
+      title: niceTitle,
+      description:
+        `${niceTitle} is an open-source project by @${repository.owner} with starter tasks ready for camp contributors.`,
+      tech_stack: ['TypeScript', 'React', 'Open Source'],
+      deployment_url: '',
+      thumbnail_url: `https://opengraph.githubassets.com/1/${repository.owner}/${repository.name}`,
+      open_issues: [
+        {
+          number: 1,
+          title: 'Add beginner tests and setup docs',
+          html_url: `${repository.url}/issues/1`,
+          labels: ['good first issue'],
+        },
+        {
+          number: 2,
+          title: 'Improve accessibility and keyboard shortcuts',
+          html_url: `${repository.url}/issues/2`,
+          labels: ['help wanted'],
+        },
+      ],
+      help_needed_suggestion:
+        `#1 Add beginner tests and setup docs (${repository.url}/issues/1)`,
+    };
+  };
+
+  const addMentorProject = async (
+    input: ProposalInput,
+    options: AddMentorProjectOptions = {},
+  ): Promise<AddMentorProjectResult> => {
     const actor = requireUser();
     const repository = parseRepository(input.repo_url);
     if (!input.title.trim() || input.description.trim().length < 40) {
       throw new Error('Add a project name and a description of at least 40 characters.');
     }
     if (isLive) {
-      await api('add_mentor_project', { input });
-      return;
+      const result = await api('add_mentor_project', {
+        input,
+        create_issue: Boolean(options.create_issue),
+        issue_title: options.issue_title || '',
+        github_provider_token: options.create_issue ? issueToken : '',
+      });
+      return result as AddMentorProjectResult;
     }
     if (
       role !== 'admin' &&
@@ -325,6 +408,17 @@ export function CampProvider({ children }: { children: ReactNode }) {
     });
     if (!next.profiles.some((p) => p.id === actor.id)) next.profiles.push(actor);
     savePreview(next);
+    const fakeIssue = options.create_issue
+      ? {
+        number: 101,
+        title: options.issue_title?.trim() || `Good first contribution: ${input.title.trim()}`,
+        html_url: `${repository.url}/issues/101`,
+      }
+      : undefined;
+    return {
+      project_id: next.projects.at(-1)?.id,
+      ...(fakeIssue ? { created_issue: fakeIssue } : {}),
+    };
   };
   const provisionSlots = async (domain_id: DomainId, count: number) => {
     requireAdmin();
@@ -540,8 +634,28 @@ export function CampProvider({ children }: { children: ReactNode }) {
     });
     if (authError) throw authError;
   };
+  const requestIssueAccess = async (openModal = 'add-mentor-repo') => {
+    if (!supabase) return;
+    try {
+      sessionStorage.setItem('oscc-gh-issue-scope', '1');
+    } catch { /* Ignore storage failures. */ }
+    const suffix = openModal ? `&open=${encodeURIComponent(openModal)}` : '';
+    const { error: authError } = await supabase.auth.signInWithOAuth({
+      provider: 'github',
+      options: {
+        scopes: 'public_repo',
+        redirectTo: `${location.origin}/auth/callback?issue_scope=1${suffix}`,
+      },
+    });
+    if (authError) throw authError;
+  };
   const signOut = async () => {
     invalidateCampCache('private');
+    setIssueToken('');
+    try {
+      sessionStorage.removeItem('oscc-gh-issue-token');
+      sessionStorage.removeItem('oscc-gh-issue-scope');
+    } catch { /* Ignore storage failures. */ }
     if (supabase) {
       const { error: authError } = await supabase.auth.signOut();
       if (authError) throw authError;
@@ -579,7 +693,10 @@ export function CampProvider({ children }: { children: ReactNode }) {
         revision,
         user,
         accessToken: session?.access_token,
+        issueToken,
         role,
+        portalView,
+        setPortalView: (view) => setMentorViewOverride(view),
         loading,
         error,
         toast,
@@ -587,12 +704,21 @@ export function CampProvider({ children }: { children: ReactNode }) {
         notify,
         refresh,
         signIn,
+        requestIssueAccess,
+        hasIssuePermission,
         signOut,
+        inspectRepo,
         enterPreview: (value = 'participant') => {
-          if (!isLive) setPreviewRole(value);
+          if (!isLive) {
+            setMentorViewOverride(null);
+            setPreviewRole(value);
+          }
         },
         changePreviewRole: (value) => {
-          if (!isLive) setPreviewRole(value);
+          if (!isLive) {
+            setMentorViewOverride(null);
+            setPreviewRole(value);
+          }
         },
         resetPreview: () => {
           if (!isLive) {

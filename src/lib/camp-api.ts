@@ -1,4 +1,12 @@
-import type { CampSettings, Domain, MentorAssignment, Profile, ReadResults, UserRole } from '../types';
+import type {
+  CampSettings,
+  Domain,
+  InspectedRepoDetails,
+  MentorAssignment,
+  Profile,
+  ReadResults,
+  UserRole,
+} from '../types';
 
 export interface CampBootstrapResult {
   domains: Domain[];
@@ -82,13 +90,21 @@ export async function fetchCampBootstrap(
 export async function fetchCampRead<N extends keyof ReadResults>(
   name: N,
   args: Record<string, unknown>,
-  options: { accessToken?: string; signal?: AbortSignal; force?: boolean } = {},
+  options: {
+    accessToken?: string;
+    githubProviderToken?: string;
+    signal?: AbortSignal;
+    force?: boolean;
+  } = {},
 ): Promise<ReadResults[N]> {
   const base = resolveApiBase();
   const publicRead = isPublicRead(name);
   const headers: Record<string, string> = {};
   if (options.accessToken && (!publicRead || name === 'get_project_details')) {
     headers.Authorization = `Bearer ${options.accessToken}`;
+  }
+  if (!publicRead && options.githubProviderToken) {
+    headers['X-GitHub-Provider-Token'] = options.githubProviderToken;
   }
 
   let response: Response;
@@ -159,6 +175,30 @@ export async function fetchCampDiagnostics(
   });
   const data = await response.json() as CampDiagnosticsResult;
   return { status: response.status, data };
+}
+
+export async function inspectGitHubRepo(
+  repoUrl: string,
+  accessToken?: string,
+  githubProviderToken?: string,
+  signal?: AbortSignal,
+): Promise<InspectedRepoDetails> {
+  if (!accessToken) throw new Error('Sign in with GitHub to inspect repositories.');
+  const base = resolveApiBase();
+  const response = await fetch(`${base}/camp/inspect-repo`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+      ...(githubProviderToken ? { 'X-GitHub-Provider-Token': githubProviderToken } : {}),
+    },
+    body: JSON.stringify({ repo_url: repoUrl }),
+    signal,
+  });
+  if (!response.ok) {
+    throw await parseError(response, 'Could not fetch details from GitHub for that URL.');
+  }
+  return response.json() as Promise<InspectedRepoDetails>;
 }
 
 export async function invokeCampWrite(

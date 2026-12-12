@@ -73,5 +73,22 @@ select public.test_assert(
   'mentor can attach multiple personal repositories bypassing participant slot limits'
 );
 
+-- Dashboard returns mentored projects and 30-day contribution buckets for contributor, mentor, and admin
+reset role;
+set role authenticated;
+set request.jwt.claim.sub = '00000000-0000-0000-0000-000000000002';
+select public.test_assert(
+  jsonb_typeof(public.get_my_dashboard()->'daily_contributions') = 'array'
+  and jsonb_typeof(public.get_my_dashboard()->'mentor_daily_contributions') = 'array'
+  and jsonb_array_length(public.get_my_dashboard()->'mentored_projects') >= 2,
+  'mentor dashboard returns mentored_projects and daily contribution arrays'
+);
+set request.jwt.claim.sub = '00000000-0000-0000-0000-000000000001';
+select public.test_assert(
+  jsonb_typeof(public.get_my_dashboard()->'camp_daily_contributions') = 'array',
+  'admin dashboard returns camp_daily_contributions array'
+);
+reset role;
+
 rollback;
 select 'Org slot booking, mentor personal repos, and pre-login linking checks passed.' as result;

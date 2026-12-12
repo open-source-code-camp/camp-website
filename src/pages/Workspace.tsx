@@ -1,12 +1,14 @@
 import { PixelItem } from '../components/PixelItem';
-import { type FormEvent, useState } from 'react';
-import { Link, NavLink } from 'react-router-dom';
+import { ContributionHeatmap, type HeatmapSeries } from '../components/ContributionHeatmap';
+import { type FormEvent, useEffect, useState } from 'react';
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   Award,
   Blocks,
   Check,
   CheckCircle2,
   Clock,
+  FolderGit2,
   GitPullRequest,
   LayoutDashboard,
   Pickaxe,
@@ -32,9 +34,25 @@ import {
   SignInPanel,
   Status,
 } from '../components/UI';
+import { CampApiError } from '../lib/camp-api';
 import { badgesFor, formatDate, safeExternalUrl } from '../lib/rules';
 import { useCampRead } from '../lib/use-camp-read';
-import type { Domain, DomainId, Project, ProposalInput, ReviewDecision } from '../types';
+import type {
+  AddMentorProjectResult,
+  DashboardResult,
+  Domain,
+  DomainId,
+  InspectedRepoDetails,
+  MentorDashboardAssignment,
+  MentorRepoOpenIssue,
+  MentorRepoOpenPr,
+  MentorTokenRequiredRepo,
+  PortalView,
+  Project,
+  ProposalInput,
+  ReviewDecision,
+  Role,
+} from '../types';
 
 function WorkspaceNav() {
   const { role } = useCamp();
@@ -63,22 +81,48 @@ function ProposalForm(
   { project, mentorPersonal = false, onDone, onCancel }: {
     project?: Project;
     mentorPersonal?: boolean;
-    onDone: () => void;
+    onDone: (result?: AddMentorProjectResult) => void;
     onCancel: () => void;
   },
 ) {
-  const { data, submit, addMentorProject, preview, user, role } = useCamp();
+  const {
+    data,
+    submit,
+    addMentorProject,
+    inspectRepo,
+    hasIssuePermission,
+    requestIssueAccess,
+    preview,
+    user,
+    role,
+  } = useCamp();
   const capacity = useCampRead('get_home_summary');
   const [busy, setBusy] = useState(false);
+  const [inspecting, setInspecting] = useState(false);
+  const [inspectStatus, setInspectStatus] = useState('');
+  const [inspectNeedsToken, setInspectNeedsToken] = useState(false);
+  const [inspected, setInspected] = useState<InspectedRepoDetails | null>(null);
+  const [createIssue, setCreateIssue] = useState(false);
+  const [issueTitle, setIssueTitle] = useState('');
   const [error, setError] = useState('');
   const allowedDomains = mentorPersonal && role === 'mentor'
     ? data.domains.filter((d) =>
       data.mentors.some((m) => m.user_id === user?.id && m.domain_id === d.id)
     )
     : data.domains;
+  const initialDraftRepo = (() => {
+    if (!mentorPersonal || project?.repo_url) return '';
+    try {
+      const saved = sessionStorage.getItem('oscc-mentor-draft-repo') || '';
+      if (saved) sessionStorage.removeItem('oscc-mentor-draft-repo');
+      return saved;
+    } catch {
+      return '';
+    }
+  })();
   const [input, setInput] = useState<ProposalInput>({
     id: project?.id,
-    repo_url: project?.repo_url || '',
+    repo_url: project?.repo_url || initialDraftRepo,
     title: project?.title || '',
     description: project?.description || '',
     domain_id: project?.domain_id || allowedDomains[0]?.id || 'web-dev',
@@ -89,6 +133,86 @@ function ProposalForm(
   });
   const change = (key: keyof ProposalInput, value: string | string[]) =>
     setInput((current) => ({ ...current, [key]: value }));
+
+  const runInspect = async (targetUrl: string, overwriteFilled = false) => {
+    const cleanUrl = targetUrl.trim();
+    if (!/^https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/?$/i.test(cleanUrl)) {
+      if (overwriteFilled) {
+        setError('Enter a valid GitHub repository URL like https://github.com/you/repo.');
+      }
+      return;
+    }
+    setError('');
+    setInspectNeedsToken(false);
+    setInspecting(true);
+    setInspectStatus('Fetching repository details from GitHub…');
+    try {
+      const details = await inspectRepo(cleanUrl);
+      setInspected(details);
+      setInput((current) => ({
+        ...current,
+        repo_url: details.repo_url || cleanUrl,
+        title: overwriteFilled || !current.title.trim() ? details.title : current.title,
+        description: overwriteFilled || !current.description.trim()
+          ? details.description
+          : current.description,
+        tech_stack: overwriteFilled || current.tech_stack.length === 0
+          ? details.tech_stack
+          : current.tech_stack,
+        deployment_url: overwriteFilled || !current.deployment_url.trim()
+          ? details.deployment_url
+          : current.deployment_url,
+        thumbnail_url: overwriteFilled || !(current.thumbnail_url || '').trim()
+          ? details.thumbnail_url
+          : current.thumbnail_url,
+        help_needed: overwriteFilled || !current.help_needed.trim()
+          ? details.help_needed_suggestion || current.help_needed
+          : current.help_needed,
+      }));
+      setInspectStatus(
+        `Loaded details & ${details.open_issues.length} open ${
+          details.open_issues.length === 1 ? 'issue' : 'issues'
+        } from ${details.owner_login}/${details.repo_name}.`,
+      );
+    } catch (caught) {
+      setInspectStatus('');
+      if (
+        caught instanceof CampApiError &&
+        (caught.code === 'GITHUB_TOKEN_REQUIRED' || caught.status === 403)
+      ) {
+        setInspectNeedsToken(true);
+      }
+      if (overwriteFilled) {
+        setError(caught instanceof Error ? caught.message : 'Could not fetch repository details.');
+      }
+    } finally {
+      setInspecting(false);
+    }
+  };
+
+  useEffect(() => {
+    if (mentorPersonal && initialDraftRepo) {
+      void runInspect(initialDraftRepo, false);
+    }
+    // Run once when reopening after incremental OAuth permission grant.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const toggleExistingIssue = (issue: InspectedRepoDetails['open_issues'][number]) => {
+    const line = `#${issue.number} ${issue.title} (${issue.html_url})`;
+    setInput((current) => {
+      const lines = current.help_needed
+        .split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean);
+      const exists = lines.some((l) => l.includes(issue.html_url) || l.startsWith(`#${issue.number} `));
+      const nextLines = exists
+        ? lines.filter((l) => !l.includes(issue.html_url) && !l.startsWith(`#${issue.number} `))
+        : [...lines, line];
+      return { ...current, help_needed: nextLines.join('\n').slice(0, 1000) };
+    });
+  };
+
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
     setError('');
@@ -102,15 +226,97 @@ function ProposalForm(
     }
     setBusy(true);
     try {
-      if (mentorPersonal) await addMentorProject(input);
-      else await submit(input);
-      onDone();
+      if (mentorPersonal) {
+        const result = await addMentorProject(input, {
+          create_issue: createIssue,
+          issue_title: issueTitle.trim() || `Good first contribution: ${input.title.trim()}`,
+        });
+        onDone(result);
+      } else {
+        await submit(input);
+        onDone();
+      }
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Submission failed. Please retry.');
     } finally {
       setBusy(false);
     }
   };
+
+  const repoUrlField = (
+    <label>
+      GitHub repository URL
+      <div className={mentorPersonal ? 'repo-fetch-row' : undefined}>
+        <input
+          required
+          type='url'
+          maxLength={300}
+          value={input.repo_url}
+          onChange={(e) => {
+            change('repo_url', e.target.value);
+            if (mentorPersonal) setInspectStatus('');
+          }}
+          onBlur={(e) => {
+            if (mentorPersonal && !inspected) void runInspect(e.target.value, false);
+          }}
+          placeholder={`https://github.com/${user?.username || 'you'}/your-project`}
+        />
+        {mentorPersonal && (
+          <button
+            type='button'
+            className='button secondary small-button'
+            disabled={inspecting || !input.repo_url.trim()}
+            onClick={() => void runInspect(input.repo_url, true)}
+          >
+            <RefreshCw size={14} />
+            {inspecting ? 'Fetching…' : 'Fetch from GitHub'}
+          </button>
+        )}
+      </div>
+      <small>
+        {mentorPersonal
+          ? 'Paste your public GitHub repo URL to auto-fill title, description, tech stack, thumbnail, and open issues.'
+          : 'A public repository owned by your personal GitHub account.'}
+      </small>
+      {inspectStatus && <small className='inspect-status'>{inspectStatus}</small>}
+      {mentorPersonal && inspectNeedsToken && !preview && !hasIssuePermission && (
+        <div className='notice' style={{ marginTop: '0.5rem' }}>
+          <p>
+            Authorize one-time GitHub <code>public_repo</code> access so we can pull metadata,
+            open issues, and pull requests from this repository.
+          </p>
+          <button
+            type='button'
+            className='button secondary small-button'
+            onClick={() => {
+              try {
+                if (input.repo_url.trim()) {
+                  sessionStorage.setItem('oscc-mentor-draft-repo', input.repo_url.trim());
+                }
+              } catch { /* Ignore storage failures. */ }
+              void requestIssueAccess('add-mentor-repo');
+            }}
+          >
+            Authorize GitHub repo access
+          </button>
+        </div>
+      )}
+    </label>
+  );
+
+  const projectNameField = (
+    <label>
+      Project name<input
+        required
+        minLength={3}
+        maxLength={100}
+        value={input.title}
+        onChange={(e) => change('title', e.target.value)}
+        placeholder='Give your world a name'
+      />
+    </label>
+  );
+
   return (
     <form className='stack-form' onSubmit={handleSubmit}>
       <p className='form-intro'>
@@ -124,27 +330,19 @@ function ProposalForm(
           No request is sent to GitHub.
         </div>
       )}
-      <label>
-        Project name<input
-          required
-          minLength={3}
-          maxLength={100}
-          value={input.title}
-          onChange={(e) => change('title', e.target.value)}
-          placeholder='Give your world a name'
-        />
-      </label>
-      <label>
-        GitHub repository URL<input
-          required
-          type='url'
-          maxLength={300}
-          value={input.repo_url}
-          onChange={(e) => change('repo_url', e.target.value)}
-          placeholder={`https://github.com/${user?.username || 'you'}/your-project`}
-        />
-        <small>A public repository owned by your personal GitHub account.</small>
-      </label>
+      {mentorPersonal
+        ? (
+          <>
+            {repoUrlField}
+            {projectNameField}
+          </>
+        )
+        : (
+          <>
+            {projectNameField}
+            {repoUrlField}
+          </>
+        )}
       <label>
         Camp domain<select
           value={input.domain_id}
@@ -205,16 +403,88 @@ function ProposalForm(
         />
         <small>Separate technologies with commas.</small>
       </label>
+      {mentorPersonal && inspected && inspected.open_issues.length > 0 && (
+        <div className='issue-picker'>
+          <strong>Link open GitHub issues from this repository</strong>
+          <div className='issue-chip-list'>
+            {inspected.open_issues.map((issue) => {
+              const selected = input.help_needed.includes(issue.html_url) ||
+                input.help_needed.includes(`#${issue.number} `);
+              return (
+                <button
+                  key={issue.number}
+                  type='button'
+                  className={selected ? 'issue-chip is-selected' : 'issue-chip'}
+                  aria-pressed={selected}
+                  onClick={() => toggleExistingIssue(issue)}
+                >
+                  #{issue.number} {issue.title}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
       <label>
         Where can contributors help?<textarea
           required
           maxLength={1000}
-          rows={2}
+          rows={3}
           value={input.help_needed}
           onChange={(e) => change('help_needed', e.target.value)}
-          placeholder='Frontend features, testing, documentation…'
+          placeholder='Pick existing issues above, describe tasks, or create a new GitHub issue below…'
         />
       </label>
+      {mentorPersonal && (
+        <div className='issue-create-box'>
+          <label className='checkbox-row'>
+            <input
+              type='checkbox'
+              checked={createIssue}
+              onChange={(e) => setCreateIssue(e.target.checked)}
+            />
+            <span>Also open a GitHub issue on this repository with this description</span>
+          </label>
+          {createIssue && (
+            <div className='issue-create-fields'>
+              <label>
+                GitHub issue title
+                <input
+                  maxLength={120}
+                  value={issueTitle}
+                  onChange={(e) => setIssueTitle(e.target.value)}
+                  placeholder={`Good first contribution: ${input.title || 'Project tasks'}`}
+                />
+              </label>
+              {!preview && !hasIssuePermission && (
+                <div className='notice'>
+                  <p>
+                    Opening an issue directly on your personal repository requires one-time GitHub{' '}
+                    <code>public_repo</code> permission (asked only now).
+                  </p>
+                  <button
+                    type='button'
+                    className='button secondary small-button'
+                    onClick={() => {
+                      try {
+                        if (input.repo_url.trim()) {
+                          sessionStorage.setItem('oscc-mentor-draft-repo', input.repo_url.trim());
+                        }
+                      } catch { /* Ignore storage failures. */ }
+                      void requestIssueAccess();
+                    }}
+                  >
+                    Authorize GitHub issue access
+                  </button>
+                  <small>
+                    {' '}Or submit directly to get a 1-click pre-filled GitHub issue link.
+                  </small>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
       <label>
         Deployment URL <span className='optional'>(optional)</span>
         <input
@@ -301,14 +571,354 @@ function EditProject({ project, onDone }: { project: Project; onDone: () => void
     </form>
   );
 }
+function buildHeatmapSeries({
+  role,
+  portalView,
+  dashboard,
+}: {
+  role: Role;
+  portalView: PortalView;
+  dashboard: DashboardResult;
+}): HeatmapSeries[] {
+  const personal = dashboard.daily_contributions || [];
+  const mentored = dashboard.mentor_daily_contributions || [];
+  const camp = dashboard.camp_daily_contributions || [];
+
+  if (role === 'admin') {
+    const series: HeatmapSeries[] = [
+      {
+        id: 'camp',
+        label: 'All camp PRs',
+        subtitle: 'Merged pull requests across all approved camp repositories in the last 30 days.',
+        items: camp,
+      },
+      {
+        id: 'personal',
+        label: 'My personal PRs',
+        subtitle: 'Your own verified merged pull requests over the last 30 days.',
+        items: personal,
+      },
+    ];
+    if ((dashboard.mentor_assignments || []).length > 0) {
+      series.push({
+        id: 'mentored',
+        label: 'Mentored repos',
+        subtitle: 'Merged pull requests across repositories in your assigned mentor domains.',
+        items: mentored,
+      });
+    }
+    return series;
+  }
+
+  if (role === 'mentor' && portalView === 'mentor') {
+    return [
+      {
+        id: 'mentored',
+        label: 'Mentored repos',
+        subtitle: 'Merged pull requests across repositories you mentor and your personal mentor repos.',
+        items: mentored,
+      },
+      {
+        id: 'personal',
+        label: 'My personal PRs',
+        subtitle: 'Your own verified merged pull requests over the last 30 days.',
+        items: personal,
+      },
+    ];
+  }
+
+  return [
+    {
+      id: 'personal',
+      label: 'My contributions',
+      subtitle: 'Your verified merged pull requests across camp repositories in the last 30 days.',
+      items: personal,
+    },
+  ];
+}
+
+function MentorAccessPanel({
+  assignments,
+  preview,
+}: {
+  assignments: MentorDashboardAssignment[];
+  preview: boolean;
+}) {
+  if (assignments.length === 0) return null;
+  return (
+    <section className='panel' style={{ marginBottom: '1.5rem' }}>
+      <div className='panel-title'>
+        <h2>Your mentor team &amp; repository write access</h2>
+        <Users size={20} />
+      </div>
+      <div className='activity-list'>
+        {assignments.map((assignment) => {
+          const state = assignment.github_access_state || 'not_synced';
+          return (
+            <div className='activity-item' key={assignment.domain_id}>
+              <ShieldCheck size={18} />
+              <div>
+                <strong>
+                  {assignment.domain_name} · Team{' '}
+                  <code>@{assignment.github_team_slug || `${assignment.domain_id}-mentors`}</code>
+                </strong>
+                <p>
+                  {state === 'pending'
+                    ? 'GitHub invitation sent — accept your org/repo invite to activate write access (auto-updates once accepted).'
+                    : state === 'active'
+                    ? `Write access active on ${assignment.slots.length} slot repo(s).`
+                    : assignment.github_access_error ||
+                      'Ask a camp administrator to sync GitHub team write access.'}
+                  {assignment.slots.length > 0 && !preview && (
+                    <>
+                      {' · '}
+                      {assignment.slots.map((s) => s.repo_name).join(', ')}
+                    </>
+                  )}
+                </p>
+                {state === 'pending' && !preview && (
+                  <p>
+                    <External href='https://github.com/orgs/open-source-code-camp/invitation'>
+                      Accept GitHub organization / team invitation
+                    </External>
+                  </p>
+                )}
+              </div>
+              <span
+                className={`status ${
+                  state === 'active'
+                    ? 'status-approved'
+                    : state === 'pending'
+                    ? 'status-pending'
+                    : 'status-rejected'
+                }`}
+              >
+                {state === 'active'
+                  ? 'Write active'
+                  : state === 'pending'
+                  ? 'Invite pending'
+                  : state}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+function MentorOpenPrsPanel({
+  prs,
+  issues,
+  tokenRequiredRepos,
+  hasIssuePermission,
+  onRequestRepoAccess,
+  preview,
+  slotBusyKey,
+  onBookSlotPr,
+}: {
+  prs: MentorRepoOpenPr[];
+  issues: MentorRepoOpenIssue[];
+  tokenRequiredRepos: MentorTokenRequiredRepo[];
+  hasIssuePermission: boolean;
+  onRequestRepoAccess: () => void;
+  preview: boolean;
+  slotBusyKey: string;
+  onBookSlotPr: (slotId: string, prNumber: number, userLogin: string) => Promise<void>;
+}) {
+  const [tab, setTab] = useState<'all' | 'slot_allocation' | 'regular' | 'issues'>('all');
+  const filteredPrs = prs.filter((pr) =>
+    tab === 'slot_allocation'
+      ? pr.is_slot_allocation
+      : tab === 'regular'
+      ? !pr.is_slot_allocation
+      : true
+  );
+  return (
+    <section className='panel' style={{ marginBottom: '1.5rem' }}>
+      <div className='panel-title'>
+        <div>
+          <h2>Open pull requests &amp; issues across your repos ({prs.length} PRs · {issues.length} issues)</h2>
+          <p className='sync-note'>
+            Open PRs and issues across domain slot repositories and your personal mentor repositories.
+          </p>
+        </div>
+        <div className='view-toggle' role='group' aria-label='Filter open pull requests and issues'>
+          <button
+            type='button'
+            className={tab === 'all' ? 'active' : ''}
+            onClick={() => setTab('all')}
+          >
+            All PRs ({prs.length})
+          </button>
+          <button
+            type='button'
+            className={tab === 'slot_allocation' ? 'active' : ''}
+            onClick={() => setTab('slot_allocation')}
+          >
+            Slot proposals ({prs.filter((p) => p.is_slot_allocation).length})
+          </button>
+          <button
+            type='button'
+            className={tab === 'regular' ? 'active' : ''}
+            onClick={() => setTab('regular')}
+          >
+            Repo PRs ({prs.filter((p) => !p.is_slot_allocation).length})
+          </button>
+          <button
+            type='button'
+            className={tab === 'issues' ? 'active' : ''}
+            onClick={() => setTab('issues')}
+          >
+            Open issues ({issues.length})
+          </button>
+        </div>
+      </div>
+      {tokenRequiredRepos.length > 0 && !preview && (
+        <div className='notice' style={{ marginBottom: '1rem' }}>
+          <p>
+            GitHub access token needed to read open PRs &amp; issues on:{' '}
+            <strong>
+              {tokenRequiredRepos.map((r) => `${r.repo_owner}/${r.repo_name}`).join(', ')}
+            </strong>.
+          </p>
+          <button
+            type='button'
+            className='button primary small-button'
+            onClick={onRequestRepoAccess}
+          >
+            {hasIssuePermission ? 'Re-authorize GitHub repo access' : 'Authorize GitHub repo access'}
+          </button>
+        </div>
+      )}
+      {tab === 'issues'
+        ? issues.length > 0
+          ? (
+            <div className='activity-list'>
+              {issues.map((issue) => (
+                <div
+                  className='slot-pr-item'
+                  key={`${issue.repo_owner}/${issue.repo_name}#issue-${issue.issue_number}`}
+                >
+                  <div>
+                    {!preview && issue.html_url
+                      ? (
+                        <External href={issue.html_url}>
+                          #{issue.issue_number} {issue.title}
+                        </External>
+                      )
+                      : <strong>#{issue.issue_number} {issue.title}</strong>}
+                    <p>
+                      {issue.repo_owner}/{issue.repo_name} · opened by @{issue.user_login || 'mentor'}
+                      {issue.labels.length > 0 ? ` · ${issue.labels.join(', ')}` : ''}
+                    </p>
+                  </div>
+                  <span className='status status-approved'>
+                    {issue.repo_kind === 'mentor_personal' ? 'Personal issue' : 'Slot issue'}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )
+          : (
+            <Empty title='No open GitHub issues found.'>
+              <p>Open issues from your mentored and personal repositories will appear here.</p>
+            </Empty>
+          )
+        : filteredPrs.length > 0
+        ? (
+          <div className='activity-list'>
+            {filteredPrs.map((pr) => {
+              const key = `${pr.repo_owner}/${pr.repo_name}#${pr.pr_number}`;
+              const bookKey = pr.slot_id ? `${pr.slot_id}:${pr.pr_number}` : key;
+              return (
+                <div className='slot-pr-item' key={key}>
+                  <div>
+                    {!preview && pr.html_url
+                      ? <External href={pr.html_url}>#{pr.pr_number} {pr.title}</External>
+                      : <strong>#{pr.pr_number} {pr.title}</strong>}
+                    <p>
+                      {pr.repo_owner}/{pr.repo_name}
+                      {pr.slot_number ? ` · Slot #${pr.slot_number}` : ''} · by @{pr.user_login || 'contributor'} ·{' '}
+                      {pr.repo_kind === 'mentor_personal'
+                        ? 'Personal repo'
+                        : pr.is_slot_allocation
+                        ? 'slot-allocation PR'
+                        : 'Open PR'}
+                    </p>
+                  </div>
+                  {pr.repo_kind === 'open_slot' && pr.is_slot_allocation && pr.slot_id
+                    ? (
+                      <button
+                        className='button primary small-button'
+                        disabled={slotBusyKey === bookKey}
+                        onClick={() => void onBookSlotPr(pr.slot_id!, pr.pr_number, pr.user_login)}
+                      >
+                        <Check size={15} />
+                        {slotBusyKey === bookKey ? 'Booking…' : 'Accept, Merge & Book Slot'}
+                      </button>
+                    )
+                    : (
+                      <span className='status status-pending'>
+                        {pr.repo_kind === 'mentor_personal' ? 'Personal repo PR' : 'Open PR'}
+                      </span>
+                    )}
+                </div>
+              );
+            })}
+          </div>
+        )
+        : (
+          <Empty title='No matching open pull requests.'>
+            <p>New pull requests opened in your mentored or personal repositories will appear here.</p>
+          </Empty>
+        )}
+    </section>
+  );
+}
+
 export function Dashboard() {
-  const { user, role, data: common, preview, notify, simulateMerge, loading: authLoading } = useCamp();
+  const {
+    user,
+    role,
+    portalView,
+    setPortalView,
+    data: common,
+    preview,
+    notify,
+    simulateMerge,
+    bookSlotPr,
+    syncSlots,
+    hasIssuePermission,
+    requestIssueAccess,
+    loading: authLoading,
+  } = useCamp();
+  const location = useLocation();
+  const navigate = useNavigate();
   const [formOpen, setFormOpen] = useState(false);
   const [mentorFormOpen, setMentorFormOpen] = useState(false);
+  const [pendingIssueUrl, setPendingIssueUrl] = useState('');
   const [revising, setRevising] = useState<Project>();
   const [editing, setEditing] = useState<Project>();
   const [page, setPage] = useState(1);
+  const [reviewDomain, setReviewDomain] = useState('all');
+  const [reviewPage, setReviewPage] = useState(1);
+  const [slotBusyKey, setSlotBusyKey] = useState('');
+
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    if (params.get('open') === 'add-mentor-repo' && user && role !== 'participant') {
+      setMentorFormOpen(true);
+      navigate(location.pathname, { replace: true });
+    }
+  }, [location.search, location.pathname, navigate, role, user]);
   const read = useCampRead('get_my_dashboard', { p_page: page }, Boolean(user));
+  const isMentorMode = role === 'mentor' && portalView === 'mentor';
+  const mentorReviewRead = useCampRead(
+    'list_review_proposals',
+    { p_domain: reviewDomain === 'all' ? null : reviewDomain, p_page: reviewPage },
+    Boolean(user) && isMentorMode,
+  );
   const data = {
     ...common,
     projects: read.data?.projects || [],
@@ -339,9 +949,415 @@ export function Dashboard() {
   const contributions = read.data.contributions;
   const openSlotPrs = read.data.open_slot_prs || [];
   const openContributions = read.data.open_contributions || [];
+  const mentorAssignments = read.data.mentor_assignments || [];
+  const mentoredProjects = read.data.mentored_projects || [];
+  const heatmapSeries = buildHeatmapSeries({ role, portalView, dashboard: read.data });
+
+  const renderToggleBar = () =>
+    role === 'mentor'
+      ? (
+        <div className='portal-toggle-bar'>
+          <div>
+            <strong>
+              {portalView === 'mentor' ? 'Mentor workspace' : 'Contributor view'}
+            </strong>
+            <p className='sync-note'>
+              {portalView === 'mentor'
+                ? 'Focused on your mentored repositories, personal repos, open PRs, and review queue.'
+                : 'Showing your contributor hub, starter quests, and personal PR trail.'}
+            </p>
+          </div>
+          <div className='view-toggle' role='group' aria-label='Switch mentor portal view'>
+            <button
+              type='button'
+              className={portalView === 'mentor' ? 'active' : ''}
+              aria-pressed={portalView === 'mentor'}
+              onClick={() => setPortalView('mentor')}
+            >
+              Mentor view
+            </button>
+            <button
+              type='button'
+              className={portalView === 'contributor' ? 'active' : ''}
+              aria-pressed={portalView === 'contributor'}
+              onClick={() => setPortalView('contributor')}
+            >
+              Contributor view
+            </button>
+          </div>
+        </div>
+      )
+      : null;
+
+  const handleMentorFormDone = (result?: AddMentorProjectResult) => {
+    setMentorFormOpen(false);
+    read.reload();
+    if (result?.created_issue) {
+      setPendingIssueUrl('');
+      notify(
+        `Mentor repository published and GitHub issue #${result.created_issue.number} created.`,
+      );
+    } else if (result?.issue_prefill_url) {
+      setPendingIssueUrl(result.issue_prefill_url);
+      notify('Mentor repository published. Use the banner link to open the GitHub issue.');
+    } else {
+      setPendingIssueUrl('');
+      notify('Mentor repository published to your section.');
+    }
+  };
+
+  const renderPendingIssueBanner = () =>
+    pendingIssueUrl
+      ? (
+        <div className='notice' style={{ marginBottom: '1rem' }}>
+          Repository saved.{' '}
+          <External href={pendingIssueUrl}>
+            Open pre-filled GitHub issue on your repository
+          </External>
+        </div>
+      )
+      : null;
+
+  if (isMentorMode) {
+    const personalMentorRepos = [
+      ...mine.filter((p) => p.source_type === 'mentor_personal'),
+      ...mentoredProjects.filter(
+        (p) => p.source_type === 'mentor_personal' && p.owner_id === user.id &&
+          !mine.some((m) => m.id === p.id),
+      ),
+    ];
+    const domainProjects = mentoredProjects.filter((p) => p.source_type !== 'mentor_personal');
+    const reviewDomains = mentorReviewRead.data?.domains ||
+      common.domains.filter((d) => mentorAssignments.some((m) => m.domain_id === d.id));
+    const reviewQueue = (mentorReviewRead.data?.projects || []).filter((p) =>
+      p.status === 'pending' &&
+      reviewDomains.some((d) => d.id === p.domain_id) &&
+      (reviewDomain === 'all' || p.domain_id === reviewDomain)
+    );
+    const reviewSlots = mentorReviewRead.data?.slots || [];
+    const fallbackSlotOpenPrs: MentorRepoOpenPr[] = reviewSlots.flatMap((slot) =>
+      (slot.open_prs || []).map((pr) => ({
+        repo_kind: slot.status === 'booked' ? 'booked_slot' : 'open_slot',
+        slot_id: slot.id,
+        slot_number: slot.slot_number,
+        project_id: slot.booked_project_id || undefined,
+        project_title: slot.repo_name,
+        domain_id: slot.domain_id,
+        repo_owner: slot.repo_owner,
+        repo_name: slot.repo_name,
+        repo_url: slot.repo_url,
+        pr_number: pr.number,
+        title: pr.title,
+        html_url: pr.html_url,
+        created_at: pr.created_at,
+        updated_at: pr.updated_at,
+        user_login: pr.user_login,
+        user_avatar: pr.user_avatar,
+        is_slot_allocation: pr.is_slot_allocation,
+      }))
+    );
+    const dashboardMentorOpenPrs = read.data.mentor_open_prs || [];
+    const mergedOpenPrs: MentorRepoOpenPr[] = [...dashboardMentorOpenPrs];
+    for (const extra of mentorReviewRead.data?.repo_open_prs || fallbackSlotOpenPrs) {
+      if (
+        !mergedOpenPrs.some(
+          (p) =>
+            p.repo_owner.toLowerCase() === extra.repo_owner.toLowerCase() &&
+            p.repo_name.toLowerCase() === extra.repo_name.toLowerCase() &&
+            p.pr_number === extra.pr_number,
+        )
+      ) {
+        mergedOpenPrs.push(extra);
+      }
+    }
+
+    const dashboardMentorOpenIssues = read.data.mentor_open_issues || [];
+    const mergedOpenIssues: MentorRepoOpenIssue[] = [...dashboardMentorOpenIssues];
+    for (const extra of mentorReviewRead.data?.repo_open_issues || []) {
+      if (
+        !mergedOpenIssues.some(
+          (i) =>
+            i.repo_owner.toLowerCase() === extra.repo_owner.toLowerCase() &&
+            i.repo_name.toLowerCase() === extra.repo_name.toLowerCase() &&
+            i.issue_number === extra.issue_number,
+        )
+      ) {
+        mergedOpenIssues.push(extra);
+      }
+    }
+    const tokenRequiredRepos: MentorTokenRequiredRepo[] = [
+      ...(read.data.mentor_token_required_repos || []),
+    ];
+    for (const extra of mentorReviewRead.data?.mentor_token_required_repos || []) {
+      if (
+        !tokenRequiredRepos.some(
+          (r) =>
+            r.repo_owner.toLowerCase() === extra.repo_owner.toLowerCase() &&
+            r.repo_name.toLowerCase() === extra.repo_name.toLowerCase(),
+        )
+      ) {
+        tokenRequiredRepos.push(extra);
+      }
+    }
+
+    const handleBookFromPortal = async (slotId: string, prNumber: number, userLogin: string) => {
+      const busyKey = `${slotId}:${prNumber}`;
+      setSlotBusyKey(busyKey);
+      try {
+        await bookSlotPr(slotId, prNumber);
+        read.reload();
+        mentorReviewRead.reload();
+        notify(`Slot booked for @${userLogin}.`);
+      } catch (caught) {
+        notify(caught instanceof Error ? caught.message : 'Could not book slot.');
+      } finally {
+        setSlotBusyKey('');
+      }
+    };
+
+    return (
+      <div className='container page'>
+        <WorkspaceNav />
+        {renderToggleBar()}
+        {renderPendingIssueBanner()}
+        <PageHeading
+          eyebrow={`Mentor camp · ${user.username}`}
+          title='Mentor workspace & repositories.'
+          description='Manage the repositories you mentor, your linked personal repos, open pull requests, and proposal reviews.'
+        >
+          <button
+            className='button primary'
+            onClick={() => setMentorFormOpen(true)}
+          >
+            <Plus size={18} />Add mentor repository
+          </button>
+          <button
+            className='button secondary'
+            disabled={slotBusyKey === 'sync'}
+            onClick={async () => {
+              setSlotBusyKey('sync');
+              try {
+                await syncSlots(reviewDomain === 'all' ? undefined : (reviewDomain as DomainId));
+                read.reload();
+                mentorReviewRead.reload();
+                notify('Slot status synced with GitHub.');
+              } catch (caught) {
+                notify(caught instanceof Error ? caught.message : 'Sync failed.');
+              } finally {
+                setSlotBusyKey('');
+              }
+            }}
+          >
+            <RefreshCw size={16} />
+            {slotBusyKey === 'sync' ? 'Syncing…' : 'Sync GitHub slots'}
+          </button>
+        </PageHeading>
+
+        <MentorAccessPanel assignments={mentorAssignments} preview={preview} />
+        <ContributionHeatmap series={heatmapSeries} />
+
+        <div className='mentor-repos-grid'>
+          <section className='panel'>
+            <div className='panel-title'>
+              <h2>Repositories you mentor</h2>
+              <FolderGit2 size={20} />
+            </div>
+            {mentorAssignments.length === 0 && domainProjects.length === 0
+              ? (
+                <Empty title='No mentored repositories assigned yet.'>
+                  <p>Ask an administrator to assign you to a camp domain team.</p>
+                </Empty>
+              )
+              : (
+                <div className='mentor-repo-list'>
+                  {mentorAssignments.map((assignment) => (
+                    <div key={assignment.domain_id} className='mentor-repo-card'>
+                      <div className='owned-project-heading'>
+                        <span className={`domain-label ${assignment.domain_id}`}>
+                          <DomainIcon id={assignment.domain_id} size={16} />
+                          {assignment.domain_name}
+                        </span>
+                        <span className='sync-note'>
+                          {assignment.slots.length} slot {assignment.slots.length === 1 ? 'repo' : 'repos'}
+                        </span>
+                      </div>
+                      {assignment.slots.length === 0
+                        ? <p className='sync-note'>No slot repositories provisioned in this domain yet.</p>
+                        : assignment.slots.map((slot) => (
+                          <div className='slot-pr-item' key={slot.id || slot.repo_name}>
+                            <div>
+                              <strong>{slot.repo_name}</strong>
+                              <p>
+                                Slot #{slot.slot_number} ·{' '}
+                                {slot.status === 'booked'
+                                  ? `Maintainer: @${slot.booked_by_login || 'assigned'}${
+                                    slot.booked_project_title ? ` (${slot.booked_project_title})` : ''
+                                  }`
+                                  : 'Open for slot-allocation PRs'}
+                              </p>
+                            </div>
+                            <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+                              <span
+                                className={`status ${
+                                  slot.status === 'booked' ? 'status-approved' : 'status-pending'
+                                }`}
+                              >
+                                {slot.status === 'booked' ? 'Booked' : 'Open slot'}
+                              </span>
+                              {!preview && (
+                                <External href={slot.repo_url}>GitHub</External>
+                              )}
+                              {slot.booked_project_id && (
+                                <Link
+                                  to={`/projects/${slot.booked_project_id}`}
+                                  className='button secondary small-button'
+                                >
+                                  View
+                                </Link>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                    </div>
+                  ))}
+                  {domainProjects.map((project) => (
+                    <div key={project.id} className='mentor-repo-card'>
+                      <div className='owned-project-heading'>
+                        <h3>{project.title}</h3>
+                        <span className='status status-approved'>Domain project</span>
+                      </div>
+                      <span className='repo-reference'>{project.repo_owner}/{project.repo_name}</span>
+                      <ProjectRepoStats project={project} />
+                      <div className='owned-actions'>
+                        <Link to={`/projects/${project.id}`} className='button secondary small-button'>
+                          View project
+                        </Link>
+                        {!preview && <External href={project.repo_url}>GitHub</External>}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+          </section>
+
+          <section className='panel'>
+            <div className='panel-title'>
+              <h2>Your personal mentor repos</h2>
+              <Pickaxe size={20} />
+            </div>
+            {personalMentorRepos.length > 0
+              ? (
+                <div className='mentor-repo-list'>
+                  {personalMentorRepos.map((project) => (
+                    <div key={project.id} className='mentor-repo-card'>
+                      <div className='owned-project-heading'>
+                        <h3>{project.title}</h3>
+                        <Status value={project.status} />
+                      </div>
+                      <p>{project.description}</p>
+                      <ProjectRepoStats project={project} />
+                      <span className='repo-reference'>{project.repo_owner}/{project.repo_name}</span>
+                      <div className='owned-actions'>
+                        <Link to={`/projects/${project.id}`} className='button secondary small-button'>
+                          View project
+                        </Link>
+                        <button className='text-link' onClick={() => setEditing(project)}>
+                          Edit details
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )
+              : (
+                <Empty title='No personal mentor repository linked yet.'>
+                  <p>
+                    Use <strong>Add mentor repository</strong> above to link your own GitHub
+                    repository directly to your assigned domain without copying code.
+                  </p>
+                </Empty>
+              )}
+          </section>
+        </div>
+
+        <MentorOpenPrsPanel
+          prs={mergedOpenPrs}
+          issues={mergedOpenIssues}
+          tokenRequiredRepos={tokenRequiredRepos}
+          hasIssuePermission={hasIssuePermission}
+          onRequestRepoAccess={() => void requestIssueAccess('')}
+          preview={preview}
+          slotBusyKey={slotBusyKey}
+          onBookSlotPr={handleBookFromPortal}
+        />
+
+        <section className='panel'>
+          <div className='review-heading'>
+            <h2>
+              Mentor review queue ({mentorReviewRead.data?.total ?? reviewQueue.length})
+            </h2>
+            <select
+              aria-label='Filter review queue by domain'
+              value={reviewDomain}
+              onChange={(e) => {
+                setReviewDomain(e.target.value);
+                setReviewPage(1);
+              }}
+            >
+              <option value='all'>All assigned domains</option>
+              {reviewDomains.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+            </select>
+          </div>
+          {mentorReviewRead.error
+            ? <ReadError message={mentorReviewRead.error} retry={mentorReviewRead.reload} />
+            : reviewQueue.length > 0
+            ? (
+              <div className='review-list'>
+                {reviewQueue.map((p) => (
+                  <ReviewCard
+                    key={p.id}
+                    project={p}
+                    domain={reviewDomains.find((d) => d.id === p.domain_id) || common.domains[0]}
+                  />
+                ))}
+              </div>
+            )
+            : (
+              <Empty title='All caught up. Nice building.'>
+                <p>New proposals in your assigned domains will appear here.</p>
+              </Empty>
+            )}
+          {mentorReviewRead.data && (
+            <Pagination page={reviewPage} total={mentorReviewRead.data.total} onPage={setReviewPage} />
+          )}
+        </section>
+
+        {mentorFormOpen && (
+          <Modal
+            title='Link your personal GitHub repository'
+            onClose={() => setMentorFormOpen(false)}
+          >
+            <ProposalForm
+              mentorPersonal
+              onCancel={() => setMentorFormOpen(false)}
+              onDone={handleMentorFormDone}
+            />
+          </Modal>
+        )}
+        {editing && (
+          <Modal title='Update your project' onClose={() => setEditing(undefined)}>
+            <EditProject project={editing} onDone={() => setEditing(undefined)} />
+          </Modal>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className='container page'>
       <WorkspaceNav />
+      {renderToggleBar()}
+      {renderPendingIssueBanner()}
       <PageHeading
         eyebrow={`Welcome to your camp, ${user.username}`}
         title='Let’s build something good.'
@@ -396,66 +1412,7 @@ export function Dashboard() {
           GitHub.
         </div>
       )}
-      {(read.data.mentor_assignments || []).length > 0 && (
-        <section className='panel' style={{ marginBottom: '1.5rem' }}>
-          <div className='panel-title'>
-            <h2>Your mentor team &amp; repository write access</h2>
-            <Users size={20} />
-          </div>
-          <div className='activity-list'>
-            {(read.data.mentor_assignments || []).map((assignment) => {
-              const state = assignment.github_access_state || 'not_synced';
-              return (
-                <div className='activity-item' key={assignment.domain_id}>
-                  <ShieldCheck size={18} />
-                  <div>
-                    <strong>
-                      {assignment.domain_name} · Team{' '}
-                      <code>@{assignment.github_team_slug || `${assignment.domain_id}-mentors`}</code>
-                    </strong>
-                    <p>
-                      {state === 'pending'
-                        ? 'GitHub invitation sent — accept your org/repo invite to activate write access.'
-                        : state === 'active'
-                        ? `Write access active on ${assignment.slots.length} slot repo(s).`
-                        : assignment.github_access_error ||
-                          'Ask a camp administrator to sync GitHub team write access.'}
-                      {assignment.slots.length > 0 && !preview && (
-                        <>
-                          {' · '}
-                          {assignment.slots.map((s) => s.repo_name).join(', ')}
-                        </>
-                      )}
-                    </p>
-                    {state === 'pending' && !preview && (
-                      <p>
-                        <External href='https://github.com/orgs/open-source-code-camp/invitation'>
-                          Accept GitHub organization / team invitation
-                        </External>
-                      </p>
-                    )}
-                  </div>
-                  <span
-                    className={`status ${
-                      state === 'active'
-                        ? 'status-approved'
-                        : state === 'pending'
-                        ? 'status-pending'
-                        : 'status-rejected'
-                    }`}
-                  >
-                    {state === 'active'
-                      ? 'Write active'
-                      : state === 'pending'
-                      ? 'Invite pending'
-                      : state}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      )}
+      <MentorAccessPanel assignments={mentorAssignments} preview={preview} />
       <div className='community-stats'>
         <div>
           <GitPullRequest />
@@ -473,6 +1430,7 @@ export function Dashboard() {
           <span>milestones unlocked</span>
         </div>
       </div>
+      <ContributionHeatmap series={heatmapSeries} />
       <div className='dashboard-grid'>
         <section className='panel owned-projects'>
           <div className='panel-title'>
@@ -675,10 +1633,7 @@ export function Dashboard() {
           <ProposalForm
             mentorPersonal
             onCancel={() => setMentorFormOpen(false)}
-            onDone={() => {
-              setMentorFormOpen(false);
-              notify('Mentor repository published to your section.');
-            }}
+            onDone={handleMentorFormDone}
           />
         </Modal>
       )}

@@ -11,6 +11,7 @@ export function Layout() {
     preview,
     user,
     role,
+    portalView,
     changePreviewRole,
     resetPreview,
     signOut,
@@ -40,11 +41,22 @@ export function Layout() {
             </span>
           </Link>
           <nav className={open ? 'main-nav is-open' : 'main-nav'} aria-label='Main navigation'>
-            <NavLink to='/' end>Spawn point</NavLink>
-            <NavLink to='/projects'>Projects</NavLink>
-            <NavLink to='/guide'>Starter quests</NavLink>
-            <NavLink to='/leaderboard'>Leaderboard</NavLink>
-            {user && <NavLink to='/dashboard'>My camp</NavLink>}
+            {user && role === 'mentor' && portalView === 'mentor'
+              ? (
+                <>
+                  <NavLink to='/projects'>Projects</NavLink>
+                  <NavLink to='/dashboard'>My camp</NavLink>
+                </>
+              )
+              : (
+                <>
+                  <NavLink to='/' end>Spawn point</NavLink>
+                  <NavLink to='/projects'>Projects</NavLink>
+                  <NavLink to='/guide'>Starter quests</NavLink>
+                  <NavLink to='/leaderboard'>Leaderboard</NavLink>
+                  {user && <NavLink to='/dashboard'>My camp</NavLink>}
+                </>
+              )}
           </nav>
           <div className='header-actions'>
             {user

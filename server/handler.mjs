@@ -3,12 +3,19 @@ import { createCache } from './cache.mjs';
 import { clampPage, clampPageSize, filterLeaderboardCatalog, filterProjectCatalog } from './filter.mjs';
 import {
   getPullRequest,
+  getTeamMembershipState,
+  GitHubOrgError,
   hasSlotAllocationLabel,
-  listSlotPullRequests,
+  inspectGitHubRepository,
+  isRepoCollaborator,
+  listRepoOpenIssuesStatus,
+  listSlotPullRequestsStatus,
   parseProposalFromPull,
   searchUserPullRequests,
+  teamSlugForDomain,
   verifyWebhookSignature,
 } from './github-org.mjs';
+import { parseRepository } from './validation.mjs';
 import {
   createServiceClient,
   finalizeSlotBooking,
@@ -584,25 +591,55 @@ export function createCampHandler({
     throw new BackendError(404, 'Unknown read model.');
   }
 
-  async function enrichReviewProposals(config, payload, force, signal) {
-    const slots = Array.isArray(payload?.slots) ? payload.slots : [];
-    if (!slots.length) return payload;
-    const token = config.githubOrgToken || config.githubReadToken;
-    const enrichedSlots = await Promise.all(
-      slots.map(async (slot) => {
-        if (slot.status !== 'open') return { ...slot, open_prs: [] };
-        const result = await cache.getOrLoad(
-          `slot-prs:${slot.id}`,
-          async () => {
-            const pulls = await listSlotPullRequests({
-              owner: slot.repo_owner,
-              repo: slot.repo_name,
+  function tokenForRepo(config, owner, mentorToken = '') {
+    const isOrg = String(owner || '').trim().toLowerCase() === config.githubOrg.toLowerCase();
+    if (isOrg) return config.githubOrgToken || config.githubReadToken || mentorToken || '';
+    return mentorToken || config.githubReadToken || '';
+  }
+
+  async function loadRepoGitHubItems({
+    kind,
+    config,
+    owner,
+    repo,
+    mentorToken = '',
+    force,
+    signal,
+  }) {
+    if (!owner || !repo) return { items: [], needsToken: false, error: '' };
+    const isPersonal = String(owner).trim().toLowerCase() !== config.githubOrg.toLowerCase();
+    const token = tokenForRepo(config, owner, mentorToken);
+    const baseKey = `repo-open-${kind}:${String(owner).toLowerCase()}/${String(repo).toLowerCase()}`;
+    const key = isPersonal && mentorToken ? `${baseKey}:u:${await hashToken(mentorToken)}` : baseKey;
+    const tags = isPersonal && mentorToken ? ['user-progress'] : ['public', 'slots'];
+
+    try {
+      const result = await cache.getOrLoad(
+        key,
+        async () => {
+          const statusRes = kind === 'pulls'
+            ? await listSlotPullRequestsStatus({
+              owner,
+              repo,
               token,
               state: 'open',
               fetchImpl,
               signal,
+            })
+            : await listRepoOpenIssuesStatus({
+              owner,
+              repo,
+              token,
+              fetchImpl,
+              signal,
             });
-            return pulls.map((pr) => ({
+          if (!statusRes.ok) {
+            const lookupErr = new Error(statusRes.error || 'GitHub lookup failed');
+            lookupErr.needsToken = statusRes.needsToken;
+            throw lookupErr;
+          }
+          if (kind === 'pulls') {
+            return statusRes.items.map((pr) => ({
               number: pr.number,
               title: pr.title,
               html_url: pr.html_url,
@@ -611,15 +648,266 @@ export function createCampHandler({
               user_login: pr.user?.login || '',
               user_avatar: pr.user?.avatar_url || '',
               is_slot_allocation: hasSlotAllocationLabel(pr),
-              parsed: parseProposalFromPull(pr, slot.repo_name),
+              parsed: parseProposalFromPull(pr, repo),
             }));
+          }
+          return statusRes.items.map((issue) => ({
+            number: issue.number,
+            title: issue.title,
+            html_url: issue.html_url,
+            created_at: issue.created_at,
+            updated_at: issue.updated_at,
+            user_login: issue.user?.login || '',
+            labels: (Array.isArray(issue.labels) ? issue.labels : [])
+              .map((l) => (typeof l === 'string' ? l : l?.name || ''))
+              .filter(Boolean),
+          }));
+        },
+        { ttlMs: 20_000, staleTtlMs: isPersonal && mentorToken ? 0 : 60_000, tags, force },
+      );
+      return { items: result.value || [], needsToken: false, error: '' };
+    } catch (caught) {
+      return {
+        items: [],
+        needsToken: Boolean(caught && typeof caught === 'object' && caught.needsToken),
+        error: caught instanceof Error ? caught.message : 'GitHub lookup failed.',
+      };
+    }
+  }
+
+  async function loadRepoOpenPulls(config, owner, repo, force, signal, mentorToken = '') {
+    const res = await loadRepoGitHubItems({
+      kind: 'pulls',
+      config,
+      owner,
+      repo,
+      mentorToken,
+      force,
+      signal,
+    });
+    return res.items;
+  }
+
+  async function syncPendingMentorInvites(config, candidates, force, signal) {
+    if (!config.serviceRoleKey || !config.githubOrgToken || !config.githubOrg) return false;
+    const pending = (Array.isArray(candidates) ? candidates : []).filter(
+      (m) => m && m.github_access_state === 'pending' && m.user_id && m.domain_id && m.username,
+    );
+    if (!pending.length) return false;
+    const service = createServiceClient(config, fetchImpl, signal);
+    let updatedAny = false;
+    await Promise.all(
+      pending.map(async (m) => {
+        const checkKey = `mentor-invite:${m.user_id}:${m.domain_id}`;
+        const result = await cache.getOrLoad(
+          checkKey,
+          async () => {
+            const slug = m.github_team_slug || teamSlugForDomain(m.domain_id);
+            const membership = await getTeamMembershipState({
+              org: config.githubOrg,
+              teamSlug: slug,
+              username: m.username,
+              token: config.githubOrgToken,
+              fetchImpl,
+              signal,
+            }).catch(() => ({ ok: false, state: 'unknown' }));
+            if (membership.ok && membership.state === 'active') return true;
+            const firstSlot = Array.isArray(m.slots) ? m.slots[0] : null;
+            if (firstSlot?.repo_owner && firstSlot?.repo_name) {
+              return isRepoCollaborator({
+                owner: firstSlot.repo_owner,
+                repo: firstSlot.repo_name,
+                username: m.username,
+                token: config.githubOrgToken,
+                fetchImpl,
+                signal,
+              }).catch(() => false);
+            }
+            return false;
           },
-          { ttlMs: 20_000, staleTtlMs: 60_000, tags: ['public', 'slots'], force },
-        ).catch(() => ({ value: [] }));
-        return { ...slot, open_prs: result.value || [] };
+          { ttlMs: 10_000, staleTtlMs: 0, tags: ['user-progress'], force },
+        ).catch(() => ({ value: false }));
+        if (!result.value) return;
+        const slug = m.github_team_slug || teamSlugForDomain(m.domain_id);
+        await service.rpc('update_mentor_github_access', {
+          p_user: m.user_id,
+          p_domain: m.domain_id,
+          p_team_slug: slug,
+          p_state: 'active',
+          p_repos: Number(m.github_access_repos ?? 0),
+          p_error: null,
+        }).then(() => {
+          updatedAny = true;
+        }).catch(() => {});
       }),
     );
-    return { ...payload, slots: enrichedSlots };
+    if (updatedAny) {
+      cache.invalidateByTag('public');
+      cache.invalidateByTag('auth');
+    }
+    return updatedAny;
+  }
+
+  async function collectMentorRepoData(
+    config,
+    { slots = [], projects = [], mentorToken = '', force = false, signal },
+  ) {
+    const repoEntries = [];
+    const seen = new Set();
+    const keyOf = (owner, repo) => `${String(owner).toLowerCase()}/${String(repo).toLowerCase()}`;
+
+    for (const slot of slots) {
+      if (!slot?.repo_owner || !slot?.repo_name) continue;
+      const full = keyOf(slot.repo_owner, slot.repo_name);
+      if (seen.has(full)) continue;
+      seen.add(full);
+      const linkedProject = projects.find((p) => p.id === slot.booked_project_id);
+      repoEntries.push({
+        repo_kind: slot.status === 'booked' ? 'booked_slot' : 'open_slot',
+        slot_id: slot.id,
+        slot_number: slot.slot_number,
+        project_id: slot.booked_project_id || linkedProject?.id,
+        project_title: slot.booked_project_title || linkedProject?.title || slot.repo_name,
+        domain_id: slot.domain_id,
+        repo_owner: slot.repo_owner,
+        repo_name: slot.repo_name,
+        repo_url: slot.repo_url,
+      });
+    }
+
+    for (const project of projects) {
+      if (!project?.repo_owner || !project?.repo_name) continue;
+      const full = keyOf(project.repo_owner, project.repo_name);
+      if (seen.has(full)) continue;
+      seen.add(full);
+      repoEntries.push({
+        repo_kind: project.source_type === 'mentor_personal' ? 'mentor_personal' : 'booked_slot',
+        slot_id: project.slot_id || undefined,
+        slot_number: project.slot_number ?? null,
+        project_id: project.id,
+        project_title: project.title,
+        domain_id: project.domain_id,
+        repo_owner: project.repo_owner,
+        repo_name: project.repo_name,
+        repo_url: project.repo_url,
+      });
+    }
+
+    const tokenRequiredMap = new Map();
+    const perRepo = await Promise.all(
+      repoEntries.map(async (entry) => {
+        const [pullsRes, issuesRes] = await Promise.all([
+          loadRepoGitHubItems({
+            kind: 'pulls',
+            config,
+            owner: entry.repo_owner,
+            repo: entry.repo_name,
+            mentorToken,
+            force,
+            signal,
+          }),
+          loadRepoGitHubItems({
+            kind: 'issues',
+            config,
+            owner: entry.repo_owner,
+            repo: entry.repo_name,
+            mentorToken,
+            force,
+            signal,
+          }),
+        ]);
+
+        if (pullsRes.needsToken || issuesRes.needsToken) {
+          const full = keyOf(entry.repo_owner, entry.repo_name);
+          if (!tokenRequiredMap.has(full)) {
+            tokenRequiredMap.set(full, {
+              repo_owner: entry.repo_owner,
+              repo_name: entry.repo_name,
+              repo_url: entry.repo_url,
+              reason: pullsRes.error || issuesRes.error || 'GitHub access token required.',
+            });
+          }
+        }
+
+        return {
+          prs: pullsRes.items.map((pr) => ({
+            ...entry,
+            pr_number: pr.number,
+            title: pr.title,
+            html_url: pr.html_url,
+            created_at: pr.created_at,
+            updated_at: pr.updated_at,
+            user_login: pr.user_login,
+            user_avatar: pr.user_avatar,
+            is_slot_allocation: pr.is_slot_allocation,
+          })),
+          issues: issuesRes.items.map((issue) => ({
+            ...entry,
+            issue_number: issue.number,
+            title: issue.title,
+            html_url: issue.html_url,
+            created_at: issue.created_at,
+            updated_at: issue.updated_at,
+            user_login: issue.user_login,
+            labels: issue.labels,
+          })),
+        };
+      }),
+    );
+
+    const open_prs = perRepo
+      .flatMap((r) => r.prs)
+      .sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
+    const open_issues = perRepo
+      .flatMap((r) => r.issues)
+      .sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
+
+    return {
+      open_prs,
+      open_issues,
+      token_required_repos: Array.from(tokenRequiredMap.values()),
+    };
+  }
+
+  async function enrichReviewProposals(config, payload, force, signal, mentorToken = '') {
+    const slots = Array.isArray(payload?.slots) ? payload.slots : [];
+    const domainIds = (Array.isArray(payload?.domains) ? payload.domains : [])
+      .map((d) => d?.id)
+      .filter(Boolean);
+    let domainProjects = [];
+    if (config.serviceRoleKey && domainIds.length > 0) {
+      const service = createServiceClient(config, fetchImpl, signal);
+      const inList = domainIds.map((id) => encodeURIComponent(id)).join(',');
+      const rows = await service.rest(
+        `projects?select=id,title,domain_id,repo_owner,repo_name,repo_url,source_type,slot_id&status=eq.approved&domain_id=in.(${inList})`,
+      ).catch(() => []);
+      if (Array.isArray(rows)) domainProjects = rows;
+    }
+    const enrichedSlots = await Promise.all(
+      slots.map(async (slot) => {
+        if (slot.status !== 'open') return { ...slot, open_prs: [] };
+        const open_prs = await loadRepoOpenPulls(
+          config,
+          slot.repo_owner,
+          slot.repo_name,
+          force,
+          signal,
+          mentorToken,
+        );
+        return { ...slot, open_prs };
+      }),
+    );
+    const collected = await collectMentorRepoData(
+      config,
+      { slots: enrichedSlots, projects: domainProjects, mentorToken, force, signal },
+    );
+    return {
+      ...payload,
+      slots: enrichedSlots,
+      repo_open_prs: collected.open_prs,
+      repo_open_issues: collected.open_issues,
+      mentor_token_required_repos: collected.token_required_repos,
+    };
   }
 
   async function syncUserGitHubProgress(config, dashboard, force, signal) {
@@ -780,14 +1068,57 @@ export function createCampHandler({
       throw new BackendError(401, 'Invalid GitHub webhook signature.');
     }
     const event = request.headers.get('x-github-event') || '';
-    if (event !== 'pull_request') {
-      return { ok: true, ignored: true };
-    }
     let payload;
     try {
       payload = JSON.parse(rawBody);
     } catch {
       throw new BackendError(400, 'Invalid JSON webhook payload.');
+    }
+
+    if (
+      (event === 'membership' && payload?.action === 'added') ||
+      (event === 'organization' && payload?.action === 'member_added')
+    ) {
+      if (!config.serviceRoleKey) return { ok: true, ignored: true };
+      const githubUser = event === 'membership' ? payload?.member : payload?.membership?.user;
+      const ghId = Number(githubUser?.id);
+      if (!Number.isSafeInteger(ghId) || ghId <= 0) return { ok: true, ignored: true };
+      const service = createServiceClient(config, fetchImpl, request.signal);
+      const profiles = await service.rest(
+        `profiles?select=id,username&github_id=eq.${ghId}&limit=1`,
+      ).catch(() => []);
+      const profile = Array.isArray(profiles) ? profiles[0] : null;
+      if (!profile) return { ok: true, ignored: true };
+      const teamSlug = String(payload?.team?.slug || '');
+      const assignments = await service.rest(
+        `domain_mentors?select=*&user_id=eq.${encodeURIComponent(profile.id)}`,
+      ).catch(() => []);
+      const targets = (Array.isArray(assignments) ? assignments : []).filter((m) =>
+        teamSlug
+          ? (m.github_team_slug || teamSlugForDomain(m.domain_id)) === teamSlug
+          : m.github_access_state === 'pending'
+      );
+      if (!targets.length) return { ok: true, ignored: true };
+      await Promise.all(
+        targets.map((m) =>
+          service.rpc('update_mentor_github_access', {
+            p_user: m.user_id,
+            p_domain: m.domain_id,
+            p_team_slug: m.github_team_slug || teamSlugForDomain(m.domain_id),
+            p_state: 'active',
+            p_repos: Number(m.github_access_repos ?? 0),
+            p_error: null,
+          }).catch(() => null)
+        ),
+      );
+      cache.invalidateByTag('public');
+      cache.invalidateByTag('auth');
+      cache.invalidateByTag('user-progress');
+      return { ok: true, updated_mentors: targets.length };
+    }
+
+    if (event !== 'pull_request') {
+      return { ok: true, ignored: true };
     }
     const pr = payload?.pull_request;
     const repo = payload?.repository;
@@ -846,7 +1177,7 @@ export function createCampHandler({
     });
     if (origin && originAllowed) {
       headers.set('Access-Control-Allow-Origin', origin);
-      headers.set('Access-Control-Allow-Headers', 'authorization, content-type');
+      headers.set('Access-Control-Allow-Headers', 'authorization, content-type, x-github-provider-token');
       headers.set('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
     }
 
@@ -940,19 +1271,82 @@ export function createCampHandler({
           if (!bearer) {
             throw new BackendError(401, 'Sign in with GitHub to continue.', '42501');
           }
+          const mentorToken = String(request.headers.get('x-github-provider-token') || '').trim();
           let payload = await callRpc(config, name, args, bearer, request.signal);
           if (name === 'list_review_proposals') {
-            payload = await enrichReviewProposals(config, payload, force, request.signal);
+            payload = await enrichReviewProposals(
+              config,
+              payload,
+              force,
+              request.signal,
+              mentorToken,
+            );
+          } else if (name === 'get_admin_overview') {
+            const mentorProfiles = Array.isArray(payload?.mentor_profiles) ? payload.mentor_profiles : [];
+            const mentorSlots = Array.isArray(payload?.slots) ? payload.slots : [];
+            const candidates = (Array.isArray(payload?.mentors) ? payload.mentors : []).map((m) => ({
+              ...m,
+              username: mentorProfiles.find((u) => u.id === m.user_id)?.username || '',
+              slots: mentorSlots.filter((s) => s.domain_id === m.domain_id),
+            }));
+            if (await syncPendingMentorInvites(config, candidates, force, request.signal)) {
+              payload = await callRpc(config, name, args, bearer, request.signal);
+            }
           } else if (name === 'get_my_dashboard') {
-            const progress = await syncUserGitHubProgress(config, payload, force, request.signal);
-            if (progress.syncedAny) {
+            const username = String(payload?.summary?.username || '').trim();
+            const pendingAssignments = (Array.isArray(payload?.mentor_assignments)
+              ? payload.mentor_assignments
+              : []
+            ).map((m) => ({ ...m, username }));
+            const [progress, mentorInviteUpdated] = await Promise.all([
+              syncUserGitHubProgress(config, payload, force, request.signal),
+              syncPendingMentorInvites(config, pendingAssignments, force, request.signal),
+            ]);
+            if (progress.syncedAny || mentorInviteUpdated) {
               cache.invalidateByTag('public');
               payload = await callRpc(config, name, args, bearer, request.signal);
             }
+            const mentorAssignments = Array.isArray(payload?.mentor_assignments)
+              ? payload.mentor_assignments
+              : [];
+            const mentorDomainSet = new Set(mentorAssignments.map((m) => m.domain_id));
+            const mentorSlots = mentorAssignments.flatMap((m) =>
+              (Array.isArray(m.slots) ? m.slots : []).map((s) => ({
+                ...s,
+                domain_id: m.domain_id,
+              }))
+            );
+            const mentoredProjects = [
+              ...(Array.isArray(payload?.mentored_projects) ? payload.mentored_projects : []),
+            ];
+            for (const p of Array.isArray(payload?.projects) ? payload.projects : []) {
+              if (
+                p.status === 'approved' &&
+                (p.source_type === 'mentor_personal' || mentorDomainSet.has(p.domain_id)) &&
+                !mentoredProjects.some((existing) => existing.id === p.id)
+              ) {
+                mentoredProjects.push(p);
+              }
+            }
+            const collected = (mentorSlots.length || mentoredProjects.length)
+              ? await collectMentorRepoData(
+                config,
+                {
+                  slots: mentorSlots,
+                  projects: mentoredProjects,
+                  mentorToken,
+                  force,
+                  signal: request.signal,
+                },
+              )
+              : { open_prs: [], open_issues: [], token_required_repos: [] };
             payload = {
               ...payload,
               open_slot_prs: progress.open_slot_prs,
               open_contributions: progress.open_contributions,
+              mentor_open_prs: collected.open_prs,
+              mentor_open_issues: collected.open_issues,
+              mentor_token_required_repos: collected.token_required_repos,
             };
           }
           return json(payload, 200, {
@@ -978,6 +1372,58 @@ export function createCampHandler({
         });
       }
 
+      if (url.pathname === '/api/camp/inspect-repo' && request.method === 'POST') {
+        if (!bearer) {
+          throw new BackendError(401, 'Sign in with GitHub to inspect repositories.', '42501');
+        }
+        const rawBody = await request.text();
+        if (rawBody.length > MAX_BODY_BYTES) {
+          throw new BackendError(413, 'This request is too large.');
+        }
+        let body;
+        try {
+          body = JSON.parse(rawBody);
+        } catch {
+          throw new BackendError(400, 'Send a valid JSON request.');
+        }
+        let repository;
+        try {
+          repository = parseRepository(String(body?.repo_url || ''));
+        } catch (error) {
+          throw new BackendError(
+            400,
+            error instanceof Error ? error.message : 'Enter a valid GitHub repository URL.',
+          );
+        }
+        const mentorToken = String(request.headers.get('x-github-provider-token') || '').trim();
+        const isPersonal =
+          repository.owner.toLowerCase() !== config.githubOrg.toLowerCase();
+        const token = tokenForRepo(config, repository.owner, mentorToken);
+        const baseInspectKey =
+          `repo-inspect:${repository.owner.toLowerCase()}/${repository.name.toLowerCase()}`;
+        const inspectKey = isPersonal && mentorToken
+          ? `${baseInspectKey}:u:${await hashToken(mentorToken)}`
+          : baseInspectKey;
+        const result = await cache.getOrLoad(
+          inspectKey,
+          () =>
+            inspectGitHubRepository({
+              owner: repository.owner,
+              repo: repository.name,
+              token,
+              fetchImpl,
+              signal: request.signal,
+            }),
+          {
+            ttlMs: 30_000,
+            staleTtlMs: isPersonal && mentorToken ? 0 : 30_000,
+            tags: isPersonal && mentorToken ? ['user-progress'] : ['public'],
+            force,
+          },
+        );
+        return json(result.value, 200, { 'Cache-Control': 'private, no-store' });
+      }
+
       if (url.pathname === '/api/camp/write' && request.method === 'POST') {
         const rawBody = await request.text();
         const result = await handleCampWrite({
@@ -995,7 +1441,11 @@ export function createCampHandler({
 
       return json({ error: 'Not found.' }, 404, { 'Cache-Control': 'no-store' });
     } catch (error) {
-      if (error instanceof BackendError || error instanceof WriteHttpError) {
+      if (
+        error instanceof BackendError ||
+        error instanceof WriteHttpError ||
+        error instanceof GitHubOrgError
+      ) {
         return json(
           { error: error.message, ...('code' in error && error.code ? { code: error.code } : {}) },
           error.status,
