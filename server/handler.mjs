@@ -207,6 +207,144 @@ export function createCampHandler({
     };
   }
 
+  async function timedCheck(fn) {
+    const start = Date.now();
+    try {
+      const result = await fn();
+      return { ...result, latencyMs: Date.now() - start };
+    } catch (caught) {
+      return {
+        ok: false,
+        status: 0,
+        error: caught instanceof Error ? caught.message : 'Connection failed.',
+        latencyMs: Date.now() - start,
+      };
+    }
+  }
+
+  async function handleDiagnostics(config, signal) {
+    const [supabaseRest, supabaseRpc, supabaseAuth, supabaseServiceRole] = await Promise.all([
+      timedCheck(async () => {
+        const res = await fetchImpl(`${config.url}/rest/v1/domains?select=id&limit=10`, {
+          method: 'GET',
+          headers: { apikey: config.anonKey, Authorization: `Bearer ${config.anonKey}` },
+          signal: signal ?? AbortSignal.timeout(8_000),
+        });
+        const body = await readUpstreamJson(res);
+        if (!res.ok) {
+          return {
+            ok: false,
+            status: res.status,
+            error: typeof body?.message === 'string' ? body.message : 'REST check failed.',
+          };
+        }
+        return {
+          ok: true,
+          status: res.status,
+          domainsCount: Array.isArray(body) ? body.length : 0,
+        };
+      }),
+      timedCheck(async () => {
+        const res = await fetchImpl(`${config.url}/rest/v1/rpc/get_home_summary`, {
+          method: 'POST',
+          headers: {
+            apikey: config.anonKey,
+            Authorization: `Bearer ${config.anonKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: '{}',
+          signal: signal ?? AbortSignal.timeout(8_000),
+        });
+        const body = await readUpstreamJson(res);
+        if (!res.ok) {
+          return {
+            ok: false,
+            status: res.status,
+            error: typeof body?.message === 'string' ? body.message : 'RPC check failed.',
+          };
+        }
+        return {
+          ok: true,
+          status: res.status,
+          hasStats: Boolean(body?.stats),
+        };
+      }),
+      timedCheck(async () => {
+        const res = await fetchImpl(`${config.url}/auth/v1/settings`, {
+          method: 'GET',
+          headers: { apikey: config.anonKey },
+          signal: signal ?? AbortSignal.timeout(8_000),
+        });
+        const body = await readUpstreamJson(res);
+        if (!res.ok) {
+          return {
+            ok: false,
+            status: res.status,
+            error: typeof body?.message === 'string' ? body.message : 'Auth settings check failed.',
+          };
+        }
+        return {
+          ok: true,
+          status: res.status,
+          githubEnabled: Boolean(body?.external?.github),
+        };
+      }),
+      config.serviceRoleKey
+        ? timedCheck(async () => {
+          const res = await fetchImpl(`${config.url}/rest/v1/camp_settings?select=id&limit=1`, {
+            method: 'GET',
+            headers: {
+              apikey: config.serviceRoleKey,
+              Authorization: `Bearer ${config.serviceRoleKey}`,
+            },
+            signal: signal ?? AbortSignal.timeout(8_000),
+          });
+          const body = await readUpstreamJson(res);
+          if (!res.ok) {
+            return {
+              ok: false,
+              status: res.status,
+              configured: true,
+              error: typeof body?.message === 'string'
+                ? body.message
+                : 'Service role check failed.',
+            };
+          }
+          return { ok: true, configured: true, status: res.status };
+        })
+        : Promise.resolve({
+          ok: false,
+          configured: false,
+          status: 0,
+          error: 'SUPABASE_SERVICE_ROLE_KEY is not set on the Node backend.',
+          latencyMs: 0,
+        }),
+    ]);
+
+    const ok = supabaseRest.ok && supabaseRpc.ok && supabaseAuth.ok &&
+      (!config.serviceRoleKey || supabaseServiceRole.ok);
+    return {
+      ok,
+      checkedAt: new Date().toISOString(),
+      backend: {
+        ok: true,
+        cache: cache.info(),
+        config: {
+          hasUrl: Boolean(config.url),
+          hasAnonKey: Boolean(config.anonKey),
+          hasServiceRoleKey: Boolean(config.serviceRoleKey),
+          hasGithubReadToken: Boolean(config.githubReadToken),
+        },
+      },
+      checks: {
+        supabaseRest,
+        supabaseRpc,
+        supabaseAuth,
+        supabaseServiceRole,
+      },
+    };
+  }
+
   async function handleBootstrap(config, accessToken, force, waitUntil, signal) {
     const publicResult = await cache.getOrLoad(
       'bootstrap:public',
@@ -469,6 +607,11 @@ export function createCampHandler({
     const force = url.searchParams.get('fresh') === '1';
 
     try {
+      if (url.pathname === '/api/camp/diagnostics' && request.method === 'GET') {
+        const result = await handleDiagnostics(config, request.signal);
+        return json(result, result.ok ? 200 : 503, { 'Cache-Control': 'no-store' });
+      }
+
       if (url.pathname === '/api/camp/bootstrap' && request.method === 'GET') {
         const result = await handleBootstrap(
           config,

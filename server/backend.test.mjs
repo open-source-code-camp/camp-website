@@ -439,3 +439,44 @@ test('Node write handler verifies GitHub ownership and rejects unowned repos', a
   assert.equal(rpcCalls.length, 1);
 });
 
+test('diagnostics route reports Supabase REST, RPC, auth, and service-role status without leaking secrets', async () => {
+  const fetchImpl = async (input) => {
+    const url = String(input);
+    if (url.includes('/rest/v1/domains')) {
+      return new Response(JSON.stringify([{ id: 'web-dev' }, { id: 'game-dev' }, { id: 'ai-ml' }]), {
+        status: 200,
+      });
+    }
+    if (url.endsWith('/rest/v1/rpc/get_home_summary')) {
+      return new Response(JSON.stringify({ stats: { approved_projects: 0 } }), { status: 200 });
+    }
+    if (url.endsWith('/auth/v1/settings')) {
+      return new Response(JSON.stringify({ external: { github: true } }), { status: 200 });
+    }
+    if (url.includes('/rest/v1/camp_settings')) {
+      return new Response(JSON.stringify([{ id: true }]), { status: 200 });
+    }
+    return new Response('{}', { status: 404 });
+  };
+
+  const handler = createCampHandler({
+    env: {
+      SUPABASE_URL: 'https://example.supabase.co',
+      SUPABASE_ANON_KEY: 'super-secret-anon-string',
+      SUPABASE_SERVICE_ROLE_KEY: 'super-secret-service-string',
+    },
+    fetchImpl,
+  });
+
+  const res = await handler(new Request('https://camp.example/api/camp/diagnostics'));
+  assert.equal(res.status, 200);
+  const raw = await res.text();
+  assert.equal(raw.includes('super-secret'), false);
+  const body = JSON.parse(raw);
+  assert.equal(body.ok, true);
+  assert.equal(body.checks.supabaseRest.domainsCount, 3);
+  assert.equal(body.checks.supabaseRpc.hasStats, true);
+  assert.equal(body.checks.supabaseAuth.githubEnabled, true);
+  assert.equal(body.checks.supabaseServiceRole.ok, true);
+});
+

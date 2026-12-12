@@ -3,7 +3,7 @@ import { resolveAppMode } from './app-mode';
 const url = import.meta.env.VITE_SUPABASE_URL;
 const key = import.meta.env.VITE_SUPABASE_ANON_KEY;
 const mode = resolveAppMode(
-  import.meta.env.VITE_APP_MODE,
+  import.meta.env.MODE === 'test' ? 'preview' : import.meta.env.VITE_APP_MODE,
   url,
   key,
   import.meta.env.DEV || import.meta.env.MODE === 'test',

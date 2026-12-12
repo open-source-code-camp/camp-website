@@ -9,6 +9,7 @@ import { Contributor, Leaderboard } from './pages/Community';
 import { Guide } from './pages/Guide';
 import { Admin, Dashboard, Review } from './pages/Workspace';
 import { AuthCallback } from './pages/Auth';
+import { Diagnostics } from './pages/Diagnostics';
 import { configurationError } from './lib/supabase';
 
 class ErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
@@ -66,6 +67,8 @@ export default function App() {
               <Route path='review' element={<Review />} />
               <Route path='admin' element={<Admin />} />
               <Route path='auth/callback' element={<AuthCallback />} />
+              <Route path='diagnostics' element={<Diagnostics />} />
+              <Route path='status' element={<Diagnostics />} />
               <Route
                 path='*'
                 element={

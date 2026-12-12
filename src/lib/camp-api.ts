@@ -116,6 +116,50 @@ export async function fetchCampRead<N extends keyof ReadResults>(
   return response.json() as Promise<ReadResults[N]>;
 }
 
+export interface DiagnosticProbe {
+  ok: boolean;
+  status: number;
+  latencyMs?: number;
+  error?: string;
+  domainsCount?: number;
+  hasStats?: boolean;
+  githubEnabled?: boolean;
+  configured?: boolean;
+}
+
+export interface CampDiagnosticsResult {
+  ok: boolean;
+  checkedAt: string;
+  backend: {
+    ok: boolean;
+    cache: Record<string, number>;
+    config: {
+      hasUrl: boolean;
+      hasAnonKey: boolean;
+      hasServiceRoleKey: boolean;
+      hasGithubReadToken: boolean;
+    };
+  };
+  checks: {
+    supabaseRest: DiagnosticProbe;
+    supabaseRpc: DiagnosticProbe;
+    supabaseAuth: DiagnosticProbe;
+    supabaseServiceRole: DiagnosticProbe;
+  };
+}
+
+export async function fetchCampDiagnostics(
+  signal?: AbortSignal,
+): Promise<{ status: number; data: CampDiagnosticsResult }> {
+  const base = resolveApiBase();
+  const response = await fetch(`${base}/camp/diagnostics`, {
+    method: 'GET',
+    signal,
+  });
+  const data = await response.json() as CampDiagnosticsResult;
+  return { status: response.status, data };
+}
+
 export async function invokeCampWrite(
   action: string,
   payload: object,

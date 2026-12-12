@@ -2,16 +2,22 @@ import { createServer } from 'node:http';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { extname, join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
+import { fileURLToPath } from 'node:url';
 import { createCampHandler } from './handler.mjs';
 
+const appRoot = resolve(fileURLToPath(new URL('..', import.meta.url)));
+
 function loadLocalEnv() {
-  for (const filename of ['.env.local', '.env']) {
-    const file = resolve(process.cwd(), filename);
-    if (!existsSync(file)) continue;
-    try {
-      process.loadEnvFile(file);
-    } catch {
-      /* Ignore unreadable optional env files. */
+  const dirs = [...new Set([appRoot, process.cwd()])];
+  for (const dir of dirs) {
+    for (const filename of ['.env.local', '.env']) {
+      const file = resolve(dir, filename);
+      if (!existsSync(file)) continue;
+      try {
+        process.loadEnvFile(file);
+      } catch (error) {
+        console.warn(`Could not load ${file}:`, error instanceof Error ? error.message : error);
+      }
     }
   }
 }
@@ -20,7 +26,7 @@ loadLocalEnv();
 
 const host = process.env.HOST || (process.env.PORT ? '0.0.0.0' : '127.0.0.1');
 const port = Math.max(1, Number(process.env.PORT) || 8787);
-const distDir = resolve(process.cwd(), 'dist');
+const distDir = resolve(appRoot, 'dist');
 const serveStatic = process.env.SERVE_STATIC === 'true' ||
   (process.env.SERVE_STATIC !== 'false' && existsSync(join(distDir, 'index.html')));
 
@@ -65,7 +71,7 @@ const server = createServer(async (req, res) => {
   const reqUrl = new URL(req.url || '/', `http://${req.headers.host || `${host}:${port}`}`);
   if (reqUrl.pathname.startsWith('/api/')) {
     const controller = new AbortController();
-    req.on('close', () => {
+    res.on('close', () => {
       if (!res.writableEnded) controller.abort();
     });
     const headers = new Headers();
@@ -82,6 +88,7 @@ const server = createServer(async (req, res) => {
       signal: controller.signal,
     });
     const response = await handleApi(request, process.env);
+    if (res.writableEnded || res.destroyed) return;
     res.writeHead(response.status, Object.fromEntries(response.headers.entries()));
     const buffer = Buffer.from(await response.arrayBuffer());
     res.end(buffer);
@@ -98,7 +105,12 @@ const server = createServer(async (req, res) => {
 });
 
 server.listen(port, host, () => {
-  console.log(`Camp caching backend listening on http://${host}:${port}`);
+  const hasUrl = Boolean(process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL);
+  const hasAnon = Boolean(process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY);
+  const hasService = Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY);
+  console.log(
+    `Camp caching backend listening on http://${host}:${port} (env: url=${hasUrl}, anon=${hasAnon}, serviceRole=${hasService})`,
+  );
 });
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
