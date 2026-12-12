@@ -9,3 +9,5 @@ supabase/.temp/
 supabase/.branches/
 .wrangler/
 coverage/
+.vercel
+.env*

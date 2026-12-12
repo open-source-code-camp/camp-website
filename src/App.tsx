@@ -11,7 +11,13 @@ import { Guide } from './pages/Guide';
 import { Admin, Dashboard, Review } from './pages/Workspace';
 import { AuthCallback } from './pages/Auth';
 import { Diagnostics } from './pages/Diagnostics';
-import { fetchTestingAccessStatus, lockTestingSite, unlockTestingSite } from './lib/camp-api';
+import {
+  fetchTestingAccessStatus,
+  lockTestingSite,
+  onTestingLocked,
+  unlockTestingSite,
+  waitForBackendHealth,
+} from './lib/camp-api';
 import { configurationError, isLive } from './lib/supabase';
 
 class ErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
@@ -116,6 +122,9 @@ function SitePasscodeGate({
 export default function App() {
   const envTesting = String(import.meta.env.VITE_CAMP_STAGE || '').trim().toLowerCase() === 'testing';
   const shouldProbeAccess = import.meta.env.MODE !== 'test' && (envTesting || isLive);
+  const [probeEpoch, setProbeEpoch] = useState(0);
+  const [wakeAttempt, setWakeAttempt] = useState(0);
+  const [backendUnreachable, setBackendUnreachable] = useState('');
   const [gate, setGate] = useState<{
     checking: boolean;
     stage: 'testing' | 'hosted';
@@ -134,8 +143,19 @@ export default function App() {
     if (!shouldProbeAccess) return;
     let active = true;
     const controller = new AbortController();
-    void fetchTestingAccessStatus(controller.signal).then(
-      (res) => {
+    setWakeAttempt(0);
+    setBackendUnreachable('');
+    setGate((current) => ({ ...current, checking: true, error: '' }));
+
+    void (async () => {
+      try {
+        await waitForBackendHealth({
+          signal: controller.signal,
+          onRetry: (attempt) => {
+            if (active) setWakeAttempt(attempt);
+          },
+        });
+        const res = await fetchTestingAccessStatus(controller.signal);
         if (!active) return;
         setGate({
           checking: false,
@@ -144,35 +164,38 @@ export default function App() {
           configured: res.configured,
           error: '',
         });
-      },
-      (caught) => {
+      } catch (caught) {
         if (!active || (caught instanceof DOMException && caught.name === 'AbortError')) return;
-        if (envTesting) {
-          setGate({
-            checking: false,
-            stage: 'testing',
-            unlocked: false,
-            configured: true,
-            error: caught instanceof Error
-              ? caught.message
-              : 'Testing access service is unreachable. Check your backend connection.',
-          });
-        } else {
-          setGate({
-            checking: false,
-            stage: 'hosted',
-            unlocked: true,
-            configured: true,
-            error: '',
-          });
-        }
-      },
-    );
+        const message = caught instanceof Error
+          ? caught.message
+          : 'Backend server is not responding yet. Please try again.';
+        setBackendUnreachable(message);
+        setGate((current) => ({
+          ...current,
+          checking: false,
+          unlocked: false,
+          error: message,
+        }));
+      }
+    })();
+
     return () => {
       active = false;
       controller.abort();
     };
-  }, [shouldProbeAccess, envTesting]);
+  }, [shouldProbeAccess, envTesting, probeEpoch]);
+
+  useEffect(() => {
+    return onTestingLocked(() => {
+      setGate({
+        checking: false,
+        stage: 'testing',
+        unlocked: false,
+        configured: true,
+        error: 'Session locked. Please re-enter the testing passcode.',
+      });
+    });
+  }, []);
 
   if (configurationError) {
     return (
@@ -188,7 +211,58 @@ export default function App() {
     );
   }
   if (gate.checking) {
+    if (wakeAttempt > 0) {
+      return (
+        <main className='container page testing-gate-wrap'>
+          <div className='panel testing-gate-panel'>
+            <h1>Waking up camp server…</h1>
+            <p className='form-intro'>
+              The backend is starting from sleep (first visit on Render free tier can take 20–45
+              seconds). Waiting automatically — check #{wakeAttempt}.
+            </p>
+            <button
+              type='button'
+              className='button secondary'
+              onClick={() => setProbeEpoch((n) => n + 1)}
+            >
+              Retry immediately
+            </button>
+          </div>
+        </main>
+      );
+    }
     return <Loading />;
+  }
+  if (backendUnreachable) {
+    return (
+      <main className='container page testing-gate-wrap'>
+        <div className='panel testing-gate-panel'>
+          <h1>Camp backend is waking up</h1>
+          <p className='form-intro' role='alert'>{backendUnreachable}</p>
+          <div className='form-actions'>
+            <button
+              type='button'
+              className='button primary'
+              onClick={() => setProbeEpoch((n) => n + 1)}
+            >
+              Check backend again
+            </button>
+            {!envTesting && (
+              <button
+                type='button'
+                className='button secondary'
+                onClick={() => {
+                  setBackendUnreachable('');
+                  setGate((current) => ({ ...current, stage: 'hosted', unlocked: true }));
+                }}
+              >
+                Continue anyway
+              </button>
+            )}
+          </div>
+        </div>
+      </main>
+    );
   }
   if (gate.stage === 'testing' && !gate.unlocked) {
     return (

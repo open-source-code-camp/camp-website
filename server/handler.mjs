@@ -1142,7 +1142,10 @@ export function createCampHandler({
       return { stage: 'testing', unlocked: false, configured: false };
     }
     const cookies = parseCookies(request.headers.get('cookie'));
-    const unlocked = verifyTestingCookie(config, passcode, cookies[TESTING_COOKIE_NAME]);
+    const headerToken = String(request.headers.get('x-camp-access-token') || '').trim();
+    const unlocked =
+      verifyTestingCookie(config, passcode, headerToken) ||
+      verifyTestingCookie(config, passcode, cookies[TESTING_COOKIE_NAME]);
     return { stage: 'testing', unlocked, configured: true };
   }
 
@@ -1265,7 +1268,10 @@ export function createCampHandler({
     if (origin && originAllowed) {
       headers.set('Access-Control-Allow-Origin', origin);
       headers.set('Access-Control-Allow-Credentials', 'true');
-      headers.set('Access-Control-Allow-Headers', 'authorization, content-type, x-github-provider-token');
+      headers.set(
+        'Access-Control-Allow-Headers',
+        'authorization, content-type, x-github-provider-token, x-camp-access-token',
+      );
       headers.set('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
     }
 
@@ -1349,7 +1355,13 @@ export function createCampHandler({
           ...(isSecureReq ? ['Secure'] : []),
         ].join('; ');
         return json(
-          { ok: true, stage: 'testing', unlocked: true, configured: true },
+          {
+            ok: true,
+            stage: 'testing',
+            unlocked: true,
+            configured: true,
+            access_token: cookieVal,
+          },
           200,
           { 'Cache-Control': 'no-store', 'Set-Cookie': cookieFlags },
         );

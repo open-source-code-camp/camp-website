@@ -1391,6 +1391,8 @@ test('CAMP_STAGE=testing locks endpoints behind Supabase camp_access_settings.pa
     }),
   );
   assert.equal(unlock.status, 200);
+  const unlockBody = await unlock.json();
+  assert.ok(unlockBody.access_token, 'returns signed access_token for cross-site header auth');
   const setCookie = unlock.headers.get('set-cookie') || '';
   const cookiePair = setCookie.split(';')[0];
   assert.match(cookiePair, /^oscc_testing_pass=/);
@@ -1402,11 +1404,19 @@ test('CAMP_STAGE=testing locks endpoints behind Supabase camp_access_settings.pa
   );
   assert.equal(allowed.status, 200);
 
-  // Rotating passcode in Supabase invalidates previously signed cookies
+  // Header-only access works even when third-party cookies are blocked (e.g. Brave -> Render)
+  const allowedHeader = await testingHandler(
+    new Request('https://camp.example/api/camp/bootstrap', {
+      headers: { 'X-Camp-Access-Token': unlockBody.access_token },
+    }),
+  );
+  assert.equal(allowedHeader.status, 200);
+
+  // Rotating passcode in Supabase invalidates previously signed cookies and header tokens
   dbPasscode = 'new-secret-pass';
   const invalidated = await testingHandler(
     new Request('https://camp.example/api/camp/bootstrap?fresh=1', {
-      headers: { Cookie: cookiePair },
+      headers: { Cookie: cookiePair, 'X-Camp-Access-Token': unlockBody.access_token },
     }),
   );
   assert.equal(invalidated.status, 401);

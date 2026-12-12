@@ -53,6 +53,39 @@ export function resolveApiBase(rawBase = import.meta.env.VITE_API_BASE_URL as st
   return parsed.pathname === '/' || parsed.pathname === '' ? `${clean}/api` : clean;
 }
 
+const TESTING_TOKEN_KEY = 'oscc-testing-access-token';
+const testingLockListeners = new Set<() => void>();
+
+export function onTestingLocked(listener: () => void): () => void {
+  testingLockListeners.add(listener);
+  return () => {
+    testingLockListeners.delete(listener);
+  };
+}
+
+function getStoredTestingToken(): string {
+  try {
+    return localStorage.getItem(TESTING_TOKEN_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function setStoredTestingToken(token: string) {
+  try {
+    if (token) localStorage.setItem(TESTING_TOKEN_KEY, token);
+    else localStorage.removeItem(TESTING_TOKEN_KEY);
+  } catch {
+    /* Ignore storage access errors. */
+  }
+}
+
+function withTestingTokenHeader(headers: Record<string, string> = {}): Record<string, string> {
+  const token = getStoredTestingToken();
+  if (!token) return headers;
+  return { ...headers, 'X-Camp-Access-Token': token };
+}
+
 async function parseError(response: Response, fallback: string): Promise<CampApiError> {
   let message = fallback;
   let code = '';
@@ -63,6 +96,10 @@ async function parseError(response: Response, fallback: string): Promise<CampApi
   } catch {
     /* Keep fallback message when response body is not JSON. */
   }
+  if (response.status === 401 && code === 'TESTING_LOCKED') {
+    setStoredTestingToken('');
+    for (const notifyLocked of testingLockListeners) notifyLocked();
+  }
   return new CampApiError(response.status, message, code);
 }
 
@@ -70,6 +107,7 @@ export interface TestingAccessStatus {
   stage: 'testing' | 'hosted';
   unlocked: boolean;
   configured: boolean;
+  access_token?: string;
 }
 
 export async function fetchTestingAccessStatus(signal?: AbortSignal): Promise<TestingAccessStatus> {
@@ -77,12 +115,80 @@ export async function fetchTestingAccessStatus(signal?: AbortSignal): Promise<Te
   const response = await fetch(`${base}/camp/access`, {
     method: 'GET',
     credentials: 'include',
+    headers: withTestingTokenHeader(),
     signal,
   });
   if (!response.ok) {
     throw await parseError(response, 'Could not verify site access status.');
   }
   return response.json() as Promise<TestingAccessStatus>;
+}
+
+export async function waitForBackendHealth(options: {
+  signal?: AbortSignal;
+  onRetry?: (attempt: number) => void;
+  maxWaitMs?: number;
+  delayMs?: number;
+  timeoutMs?: number;
+} = {}): Promise<{ ok: boolean; stage?: 'testing' | 'hosted' }> {
+  const {
+    signal,
+    onRetry,
+    maxWaitMs = 55_000,
+    delayMs = 2_500,
+    timeoutMs = 8_000,
+  } = options;
+  const base = resolveApiBase();
+  const startedAt = Date.now();
+  let attempt = 0;
+
+  while (true) {
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    attempt += 1;
+
+    const attemptController = new AbortController();
+    const timer = setTimeout(() => attemptController.abort(), timeoutMs);
+    const onParentAbort = () => attemptController.abort();
+    signal?.addEventListener('abort', onParentAbort, { once: true });
+
+    try {
+      const response = await fetch(`${base}/health`, {
+        method: 'GET',
+        cache: 'no-store',
+        signal: attemptController.signal,
+      });
+      if (response.ok) {
+        const body = await response.json().catch(() => ({}));
+        return { ok: Boolean(body?.ok ?? true), stage: body?.stage };
+      }
+      if (response.status < 500 && response.status !== 429) {
+        throw await parseError(response, 'Backend health check failed.');
+      }
+    } catch (caught) {
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      if (caught instanceof CampApiError) throw caught;
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onParentAbort);
+    }
+
+    if (Date.now() - startedAt >= maxWaitMs) {
+      throw new CampApiError(503, 'The backend server is taking too long to wake up. Please retry.');
+    }
+
+    onRetry?.(attempt);
+    await new Promise<void>((resolve, reject) => {
+      const waitTimer = setTimeout(() => {
+        signal?.removeEventListener('abort', abortWait);
+        resolve();
+      }, delayMs);
+      const abortWait = () => {
+        clearTimeout(waitTimer);
+        reject(new DOMException('Aborted', 'AbortError'));
+      };
+      signal?.addEventListener('abort', abortWait, { once: true });
+    });
+  }
 }
 
 export async function unlockTestingSite(passcode: string): Promise<TestingAccessStatus> {
@@ -96,10 +202,13 @@ export async function unlockTestingSite(passcode: string): Promise<TestingAccess
   if (!response.ok) {
     throw await parseError(response, 'Could not unlock testing site.');
   }
-  return response.json() as Promise<TestingAccessStatus>;
+  const data = (await response.json()) as TestingAccessStatus;
+  if (data.access_token) setStoredTestingToken(data.access_token);
+  return data;
 }
 
 export async function lockTestingSite(): Promise<TestingAccessStatus> {
+  setStoredTestingToken('');
   const base = resolveApiBase();
   const response = await fetch(`${base}/camp/access`, {
     method: 'DELETE',
@@ -116,7 +225,7 @@ export async function fetchCampBootstrap(
   signal?: AbortSignal,
 ): Promise<CampBootstrapResult> {
   const base = resolveApiBase();
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string> = withTestingTokenHeader();
   if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
   const response = await fetch(`${base}/camp/bootstrap`, {
     method: 'GET',
@@ -145,7 +254,7 @@ export async function fetchCampRead<N extends keyof ReadResults>(
 ): Promise<ReadResults[N]> {
   const base = resolveApiBase();
   const publicRead = isPublicRead(name);
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string> = withTestingTokenHeader();
   if (options.accessToken && (!publicRead || name === 'get_project_details')) {
     headers.Authorization = `Bearer ${options.accessToken}`;
   }
@@ -220,6 +329,7 @@ export async function fetchCampDiagnostics(
   const response = await fetch(`${base}/camp/diagnostics`, {
     method: 'GET',
     credentials: 'include',
+    headers: withTestingTokenHeader(),
     signal,
   });
   const data = await response.json() as CampDiagnosticsResult;
@@ -237,11 +347,11 @@ export async function inspectGitHubRepo(
   const response = await fetch(`${base}/camp/inspect-repo`, {
     method: 'POST',
     credentials: 'include',
-    headers: {
+    headers: withTestingTokenHeader({
       'Content-Type': 'application/json',
       Authorization: `Bearer ${accessToken}`,
       ...(githubProviderToken ? { 'X-GitHub-Provider-Token': githubProviderToken } : {}),
-    },
+    }),
     body: JSON.stringify({ repo_url: repoUrl }),
     signal,
   });
@@ -261,10 +371,10 @@ export async function invokeCampWrite(
   const response = await fetch(`${base}/camp/write`, {
     method: 'POST',
     credentials: 'include',
-    headers: {
+    headers: withTestingTokenHeader({
       'Content-Type': 'application/json',
       Authorization: `Bearer ${accessToken}`,
-    },
+    }),
     body: JSON.stringify({ action, ...payload }),
   });
   if (!response.ok) {
