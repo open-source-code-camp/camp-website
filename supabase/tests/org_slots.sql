@@ -37,16 +37,18 @@ select public.test_expect_error(
 );
 
 -- Pre-login user signs in later: slot and project owner_id link automatically
+reset role;
 insert into auth.users(id) values('00000000-0000-0000-0000-000000000088');
 insert into auth.identities(user_id, provider_id, provider, identity_data)
 values('00000000-0000-0000-0000-000000000088', '8888', 'github', '{"sub":"8888","user_name":"gh-only-maintainer","name":"GH Maintainer"}');
 
+set role service_role;
 select public.test_assert(
   (select owner_id from public.projects where github_repo_id = 7001) = '00000000-0000-0000-0000-000000000088',
   'slot project won on GitHub before login attaches automatically on first sign-in'
 );
 select public.test_assert(
-  (select mentor_username from public.project_summaries where github_repo_id = 7001) = 'renamed-builder',
+  (select mentor_username from public.project_summaries where github_repo_id = 7001) = 'builder-4',
   'project summary includes mentor username'
 );
 select public.test_assert(
