@@ -16,7 +16,8 @@ export async function fetchUpdatedPulls(fetchPage, since, maxPages = 200) {
       }
       pulls.set(pull.number, pull);
     }
-    if (!hasNext || !items.length || crossedCheckpoint) return [...pulls.values()];
+    if (!hasNext || crossedCheckpoint) return [...pulls.values()];
+    if (!items.length) throw new Error('GitHub pull request pagination was incomplete.');
   }
   throw new Error(
     'Repository backfill exceeded its safe page limit. An organizer must complete the backfill before its checkpoint can advance.',
@@ -56,4 +57,23 @@ export function checkpointFor(project, settings) {
     ? Date.parse(project.last_synced_at) - 6 * 60 * 60 * 1000
     : earliest;
   return new Date(Math.max(earliest, checkpoint)).toISOString();
+}
+
+/** GitHub's issues endpoint also returns PRs. Only issue records count. */
+export async function countOpenIssues(fetchPage, enabled = true, maxPages = 200) {
+  if (!enabled) return null;
+  const ids = new Set();
+  for (let page = 1; page <= maxPages; page++) {
+    const { items, hasNext } = await fetchPage(page);
+    if (!Array.isArray(items)) throw new Error('GitHub returned an invalid issue page.');
+    for (const item of items) {
+      if (!Number.isSafeInteger(item.id) || item.id <= 0) {
+        throw new Error('GitHub returned an invalid issue identity.');
+      }
+      if (!Object.hasOwn(item, 'pull_request')) ids.add(item.id);
+    }
+    if (!hasNext) return ids.size;
+    if (!items.length) throw new Error('GitHub issue pagination was incomplete.');
+  }
+  throw new Error('Issue count exceeded its safe page limit. The previous snapshot is retained.');
 }

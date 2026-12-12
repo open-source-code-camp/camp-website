@@ -18,7 +18,9 @@ import type {
   Role,
 } from '../types';
 import { DEMO_KEY, domains, initialDemo, loadDemo } from '../lib/demo';
-import { isLive, supabase } from '../lib/supabase';
+import { fetchCampBootstrap, invokeCampWrite } from '../lib/camp-api';
+import { invalidateCampCache } from '../lib/read-cache';
+import { configurationError, isLive, supabase } from '../lib/supabase';
 import { parseRepository, slotsUsed } from '../lib/rules';
 
 const previewUser: Profile = {
@@ -47,7 +49,9 @@ const emptyData: CampData = {
 };
 interface CampContextValue {
   data: CampData;
+  revision: number;
   user: Profile | null;
+  accessToken?: string;
   role: Role;
   loading: boolean;
   error: string;
@@ -73,8 +77,10 @@ export function CampProvider({ children }: { children: ReactNode }) {
   const [data, setData] = useState<CampData>(() => isLive ? emptyData : loadDemo());
   const [session, setSession] = useState<Session | null>(null);
   const [previewRole, setPreviewRole] = useState<Role | null>(null);
-  const [loading, setLoading] = useState(isLive);
-  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(isLive && Boolean(supabase));
+  const [authReady, setAuthReady] = useState(!supabase);
+  const [revision, setRevision] = useState(0);
+  const [error, setError] = useState(configurationError);
   const [toast, setToast] = useState('');
   const sequence = useRef(0);
   const notify = useCallback((message: string) => setToast(message), []);
@@ -89,11 +95,20 @@ export function CampProvider({ children }: { children: ReactNode }) {
     void supabase.auth.getSession().then(({ data: result, error: authError }) => {
       if (active) {
         setSession(result.session);
+        setAuthReady(true);
         if (authError) setError(authError.message);
+      }
+    }, () => {
+      if (active) {
+        setAuthReady(true);
+        setError('Could not restore your sign-in. Please retry.');
       }
     });
     const { data: listener } = supabase.auth.onAuthStateChange((_event, next) => {
-      if (active) setSession(next);
+      if (active) {
+        setSession(next);
+        setAuthReady(true);
+      }
     });
     return () => {
       active = false;
@@ -101,58 +116,37 @@ export function CampProvider({ children }: { children: ReactNode }) {
     };
   }, []);
   const refresh = useCallback(async () => {
-    if (!supabase) return;
+    if (!isLive) {
+      if (configurationError) setError(configurationError);
+      setLoading(false);
+      return;
+    }
+    if (!authReady) return;
     const request = ++sequence.current;
     setLoading(true);
     setError('');
     try {
-      const tables = [
-        'domains',
-        'projects',
-        'profiles',
-        'project_reviews',
-        'pull_requests',
-        'domain_mentors',
-        'user_roles',
-        'camp_settings',
-      ] as const;
-      const results = await Promise.all(tables.map(async (table) => {
-        const rows: Record<string, unknown>[] = [];
-        for (let offset = 0;; offset += 500) {
-          const { data: page, error: readError } = await supabase!.from(table).select('*').order(
-            table === 'camp_settings'
-              ? 'id'
-              : table === 'domain_mentors' || table === 'user_roles'
-              ? 'user_id'
-              : 'id',
-          ).range(offset, offset + 499);
-          if (readError) {
-            throw new Error(`Could not load ${table.replaceAll('_', ' ')}. ${readError.message}`);
-          }
-          rows.push(...(page ?? []));
-          if (!page || page.length < 500) break;
-        }
-        return rows;
-      }));
+      const bootstrap = await fetchCampBootstrap(session?.access_token);
       if (request !== sequence.current) return;
-      const [d, projects, profiles, reviews, contributions, mentors, roles, settings] = results;
-      if (!settings[0] || d.length !== 3) {
+      if (!bootstrap.settings || bootstrap.domains?.length !== 3) {
         throw new Error(
-          'Camp setup is incomplete. Apply the database migration before opening registration.',
+          'Camp setup is incomplete. Apply all database migrations before opening registration.',
         );
       }
-      setData(
-        {
-          domains: d,
-          projects,
-          profiles,
-          reviews,
-          contributions,
-          mentors,
-          roles,
-          settings: settings[0],
-        } as unknown as CampData,
-      );
+      if (session?.user.id && !bootstrap.profile) {
+        throw new Error(
+          'Your GitHub profile is not ready. Ask the camp administrator to check identity provisioning.',
+        );
+      }
+      setData({
+        ...emptyData,
+        domains: bootstrap.domains,
+        settings: bootstrap.settings,
+        profiles: bootstrap.profile ? [bootstrap.profile] : [],
+        roles: bootstrap.roles || [],
+        mentors: bootstrap.mentors || [],
+      });
+      setRevision((value) => value + 1);
     } catch (caught) {
       if (request === sequence.current) {
         setError(
@@ -162,10 +156,10 @@ export function CampProvider({ children }: { children: ReactNode }) {
     } finally {
       if (request === sequence.current) setLoading(false);
     }
-  }, []);
+  }, [authReady, session?.access_token, session?.user.id]);
   useEffect(() => {
     void refresh();
-  }, [refresh, session?.user.id]);
+  }, [refresh]);
   const role: Role = isLive
     ? data.roles.some((r) => r.user_id === session?.user.id && r.role === 'admin')
       ? 'admin'
@@ -191,20 +185,9 @@ export function CampProvider({ children }: { children: ReactNode }) {
     }
   };
   const api = async (action: string, payload: object) => {
-    if (!supabase) throw new Error('Live service is not configured.');
-    const { error: apiError } = await supabase.functions.invoke('camp-api', {
-      body: { action, ...payload },
-    });
-    if (apiError) {
-      let message = apiError.message;
-      if ('context' in apiError && apiError.context instanceof Response) {
-        try {
-          const body = await apiError.context.json();
-          message = body.error || message;
-        } catch { /* Keep the original service error. */ }
-      }
-      throw new Error(message);
-    }
+    if (!isLive) throw new Error('Live service is not configured.');
+    await invokeCampWrite(action, payload, session?.access_token);
+    invalidateCampCache('all');
     await refresh();
   };
   const requireUser = () => {
@@ -387,6 +370,7 @@ export function CampProvider({ children }: { children: ReactNode }) {
     if (authError) throw authError;
   };
   const signOut = async () => {
+    invalidateCampCache('private');
     if (supabase) {
       const { error: authError } = await supabase.auth.signOut();
       if (authError) throw authError;
@@ -421,7 +405,9 @@ export function CampProvider({ children }: { children: ReactNode }) {
     <Context.Provider
       value={{
         data,
+        revision,
         user,
+        accessToken: session?.access_token,
         role,
         loading,
         error,

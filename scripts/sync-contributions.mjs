@@ -1,5 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
-import { checkpointFor, contributionFromPull, fetchUpdatedPulls } from './sync-lib.mjs';
+import { syncRepository } from './repository-sync.mjs';
 
 const required = ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'GH_TOKEN'];
 for (const name of required) {
@@ -44,80 +44,67 @@ try {
   const settings = check(await db.from('camp_settings').select('*').single());
   const projects = check(await db.from('projects').select('*').eq('status', 'approved'));
   for (const project of projects) {
-    try {
-      const { body: repository } = await github(`/repositories/${project.github_repo_id}`);
-      if (
-        repository.private || repository.id !== project.github_repo_id ||
-        repository.owner?.id !== project.github_owner_id || repository.owner?.type !== 'User'
-      ) {
-        throw new Error(
-          'Repository ownership or visibility changed. Organizer review is required.',
-        );
-      }
-      const path = `/repos/${encodeURIComponent(repository.owner.login)}/${
-        encodeURIComponent(repository.name)
-      }/pulls`;
-      const pulls = await fetchUpdatedPulls(async (page) => {
-        const { body, hasNext } = await github(
-          `${path}?state=closed&sort=updated&direction=desc&per_page=100&page=${page}`,
-        );
-        return { items: body, hasNext };
-      }, checkpointFor(project, settings));
-      const contributions = pulls.map((pull) => contributionFromPull(pull, project, settings))
-        .filter(Boolean);
-      // Commit pages in bounded batches; replays upsert the same immutable repository/PR key.
-      for (let offset = 0; offset < contributions.length; offset += 100) {
+    const ok = await syncRepository({
+      project,
+      settings,
+      started,
+      github,
+      saveMetadata: async (repository, issues, synced) =>
         check(
-          await db.from('pull_requests').upsert(contributions.slice(offset, offset + 100), {
-            onConflict: 'github_repo_id,pr_number',
+          await db.rpc('save_repository_metadata', {
+            p_project: project.id,
+            p_repository: repository,
+            p_open_issues: issues,
+            p_synced: synced,
           }),
-        );
-      }
-      // Only advance after every page and database write succeeded. An overlapping
-      // look-back recovers eventual consistency and updates around the last run.
-      const committed = check(
-        await db.rpc('complete_repository_sync', {
-          p_project: project.id,
-          p_started: started,
-          p_starts: settings.starts_at,
-          p_ends: settings.ends_at,
-          p_repository: {
-            id: repository.id,
-            name: repository.name,
-            html_url: repository.html_url,
-            owner: { id: repository.owner.id, login: repository.owner.login },
-          },
-        }),
-      );
-      if (!committed) {
-        throw new Error(
-          'Camp dates changed during this sync. The next run will backfill the new period.',
-        );
-      }
-      checked++;
-    } catch (error) {
-      failed++;
-      const message = error instanceof Error ? error.message : 'Synchronization failed.';
-      check(
-        await db.from('projects').update({ last_sync_error: message.slice(0, 500) }).eq(
-          'id',
-          project.id,
         ),
-      );
-      console.error(`Project ${project.id}: ${message}`);
-    }
+      saveContributions: async (rows) =>
+        check(
+          await db.from('pull_requests').upsert(rows, { onConflict: 'github_repo_id,pr_number' }),
+        ),
+      complete: async (repository) =>
+        check(
+          await db.rpc('complete_repository_sync', {
+            p_project: project.id,
+            p_started: started,
+            p_starts: settings.starts_at,
+            p_ends: settings.ends_at,
+            p_repository: {
+              id: repository.id,
+              name: repository.name,
+              html_url: repository.html_url,
+              owner: { id: repository.owner.id, login: repository.owner.login },
+            },
+          }),
+        ),
+      recordError: async (errors) => {
+        check(await db.from('projects').update(errors).eq('id', project.id));
+        console.error(`Project ${project.id}: ${Object.values(errors).join(' ')}`);
+      },
+    });
+    checked++;
+    if (!ok) failed++;
   }
-  check(
-    await db.from('sync_runs').update({
-      completed_at: new Date().toISOString(),
-      status: failed ? checked ? 'partial' : 'failed' : 'success',
-      projects_checked: checked,
-      failed_projects: failed,
-    }).eq('id', run.id),
+  const complete = check(
+    await db.rpc('finish_sync_run', {
+      p_run: run.id,
+      p_started: started,
+      p_starts: settings.starts_at,
+      p_ends: settings.ends_at,
+      p_checked: checked,
+      p_failed: failed,
+    }),
   );
   console.log(`Sync complete: ${checked} repositories checked; ${failed} need a retry.`);
-  if (failed) process.exitCode = 1;
+  if (!complete) {
+    console.error('The camp sync is incomplete; check pending projects and retry.');
+    process.exitCode = 1;
+  }
 } catch (error) {
+  await db.from('camp_sync_status').update({ last_run_at: new Date().toISOString() }).eq(
+    'id',
+    true,
+  );
   await db.from('sync_runs').update({
     completed_at: new Date().toISOString(),
     status: 'failed',

@@ -1,5 +1,5 @@
-export function parseRepository(input: string) {
-  let url: URL;
+export function parseRepository(input) {
+  let url;
   try {
     url = new URL(input);
   } catch {
@@ -9,14 +9,16 @@ export function parseRepository(input: string) {
   if (
     url.protocol !== 'https:' || url.hostname !== 'github.com' || url.port || url.username ||
     url.password || url.search || url.hash || !match
-  ) throw new Error('Use a direct https://github.com/owner/repository URL.');
+  ) {
+    throw new Error('Use a direct https://github.com/owner/repository URL.');
+  }
   const owner = match[1];
   const name = match[2].replace(/\.git$/, '');
   if (!name || name === '.' || name === '..') throw new Error('Enter a valid repository name.');
   return { owner, name, url: `https://github.com/${owner}/${name}` };
 }
 
-export function safeExternalUrl(value: string) {
+export function safeExternalUrl(value) {
   try {
     const url = new URL(value);
     return url.protocol === 'https:' && !url.username && !url.password ? url.href : null;

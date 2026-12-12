@@ -2,10 +2,10 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { BookOpen, Check, ChevronDown, Github } from 'lucide-react';
 import { useCamp } from '../context/CampContext';
-import { Avatar, Eyebrow, Loading, ProjectCard } from '../components/UI';
+import { Avatar, Eyebrow, Loading, ProjectCard, ReadError } from '../components/UI';
 import { PixelItem, type PixelItemName } from '../components/PixelItem';
 import { StarterInventory } from '../components/StarterInventory';
-import { slotsUsed } from '../lib/rules';
+import { useCampRead } from '../lib/use-camp-read';
 import type { DomainId } from '../types';
 
 const faqs = [
@@ -31,18 +31,26 @@ const faqs = [
   ],
 ];
 export function Home() {
-  const { data, preview, loading } = useCamp();
+  const { data: common, preview } = useCamp();
   const [filter, setFilter] = useState<DomainId | 'all'>('all');
-  const approved = data.projects.filter((project) => project.status === 'approved');
-  const board = approved.filter((project) => filter === 'all' || project.domain_id === filter);
+  const home = useCampRead('get_home_summary');
+  const featured = useCampRead('list_projects', {
+    p_domain: filter === 'all' ? null : filter,
+    p_page_size: 3,
+  });
+  const data = { ...common, domains: home.data?.domains || common.domains };
   const capacity = data.domains.reduce((sum, domain) => sum + domain.capacity, 0);
-  const mentors = data.profiles.filter((profile) =>
-    data.mentors.some((mentor) => mentor.user_id === profile.id)
-  );
+  const mentors = home.data?.mentors || [];
+  const board = featured.data?.items || [];
   const itemForDomain = (id: DomainId): PixelItemName =>
     id === 'web-dev' ? 'table' : id === 'game-dev' ? 'sword' : 'potion';
   return (
     <>
+      {home.error && (
+        <div className='container'>
+          <ReadError message={home.error} retry={home.reload} />
+        </div>
+      )}
       <section className='hero adventure-hero'>
         <div className='container hero-grid'>
           <div className='hero-copy'>
@@ -85,17 +93,17 @@ export function Home() {
             >
               <div>
                 <PixelItem name='grass' size={24} />
-                <strong>{approved.length}</strong>
+                <strong>{home.data ? home.data.stats.approved_projects : '—'}</strong>
                 <span>camp projects</span>
               </div>
               <div>
                 <PixelItem name='diamond' size={24} />
-                <strong>{data.contributions.length}</strong>
+                <strong>{home.data ? home.data.stats.merged_prs : '—'}</strong>
                 <span>merged pull requests</span>
               </div>
               <div>
                 <PixelItem name='torch' size={24} />
-                <strong>{Math.max(0, capacity - approved.length)}</strong>
+                <strong>{home.data ? home.data.stats.available_slots : '—'}</strong>
                 <span>open project slots</span>
               </div>
             </div>
@@ -177,7 +185,7 @@ export function Home() {
         </div>
         <div className='biome-grid'>
           {data.domains.map((domain, index) => {
-            const used = slotsUsed(data.projects, domain.id);
+            const used = domain.approved_projects || 0;
             return (
               <Link
                 key={domain.id}
@@ -207,12 +215,33 @@ export function Home() {
                 </div>
                 <div className='biome-bottom'>
                   <span className='slot-indicator' />
-                  {Math.max(0, domain.capacity - used)} of {domain.capacity}{' '}
+                  {home.data ? Math.max(0, domain.capacity - used) : '—'} of {domain.capacity}{' '}
                   project slots available<span className='pixel-chevron' aria-hidden='true'>›</span>
                 </div>
               </Link>
             );
           })}
+        </div>
+      </section>
+
+      <section className='container join-section'>
+        <div className='join-pixel' aria-hidden='true'>
+          <PixelItem name='sword' size={86} />
+        </div>
+        <Eyebrow>Your next quest is waiting</Eyebrow>
+        <h2>
+          Ready to place<br />
+          <span>your first block?</span>
+        </h2>
+        <p>Your next project. Your first pull request. Your kind of people.</p>
+        <Link to='/dashboard' className='button primary'>
+          <PixelItem name='grass' size={24} />Find your place in camp
+        </Link>
+        <span className='join-decoration' aria-hidden='true'>
+          <PixelItem name='chest' size={79} />
+        </span>
+        <div className='join-footnote'>
+          <Check size={13} />Free to join. Built in the open. Better together.
         </div>
       </section>
 
@@ -252,7 +281,7 @@ export function Home() {
               ))}
             </div>
             <span className='board-count' role='status'>
-              Showing {Math.min(3, board.length)} of {board.length}
+              Showing {board.length} of {featured.data?.total ?? 0}
             </span>
           </div>
           {preview && (
@@ -260,7 +289,11 @@ export function Home() {
               Sample projects & activity. Your camp’s real projects will appear here after approval.
             </p>
           )}
-          {loading ? <Loading /> : board.length
+          {featured.error
+            ? <ReadError message={featured.error} retry={featured.reload} />
+            : featured.loading
+            ? <Loading />
+            : board.length
             ? (
               <div className='project-grid'>
                 {board.slice(0, 3).map((project) => (
@@ -337,7 +370,7 @@ export function Home() {
           <div className='mentor-list'>
             {mentors.map((mentor) => (
               <Link to={`/contributors/${mentor.username}`} key={mentor.id}>
-                <Avatar username={mentor.username} size='large' />
+                <Avatar username={mentor.username} avatarUrl={mentor.avatar_url} size='large' />
                 <span>
                   {mentor.display_name}
                   <small>{preview ? 'Sample mentor' : 'Domain mentor'}</small>
@@ -371,27 +404,6 @@ export function Home() {
               <p>{answer}</p>
             </details>
           ))}
-        </div>
-      </section>
-
-      <section className='container join-section'>
-        <div className='join-pixel' aria-hidden='true'>
-          <PixelItem name='sword' size={86} />
-        </div>
-        <Eyebrow>Your next quest is waiting</Eyebrow>
-        <h2>
-          Ready to place<br />
-          <span>your first block?</span>
-        </h2>
-        <p>Your next project. Your first pull request. Your kind of people.</p>
-        <Link to='/dashboard' className='button primary'>
-          <PixelItem name='grass' size={24} />Find your place in camp
-        </Link>
-        <span className='join-decoration' aria-hidden='true'>
-          <PixelItem name='chest' size={79} />
-        </span>
-        <div className='join-footnote'>
-          <Check size={13} />Free to join. Built in the open. Better together.
         </div>
       </section>
     </>

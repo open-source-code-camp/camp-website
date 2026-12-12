@@ -25,11 +25,15 @@ import {
   Loading,
   Modal,
   PageHeading,
+  Pagination,
+  ProjectRepoStats,
+  ReadError,
   SignInPanel,
   Status,
 } from '../components/UI';
-import { badgesFor, formatDate, safeExternalUrl, slotsUsed, summarize } from '../lib/rules';
-import type { DomainId, Project, ProposalInput, ReviewDecision } from '../types';
+import { badgesFor, formatDate, safeExternalUrl } from '../lib/rules';
+import { useCampRead } from '../lib/use-camp-read';
+import type { Domain, DomainId, Project, ProposalInput, ReviewDecision } from '../types';
 
 function WorkspaceNav() {
   const { role } = useCamp();
@@ -58,6 +62,7 @@ function ProposalForm(
   { project, onDone, onCancel }: { project?: Project; onDone: () => void; onCancel: () => void },
 ) {
   const { data, submit, preview, user } = useCamp();
+  const capacity = useCampRead('get_home_summary');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [input, setInput] = useState<ProposalInput>({
@@ -129,7 +134,14 @@ function ProposalForm(
         >
           {data.domains.map((d) => (
             <option key={d.id} value={d.id}>
-              {d.name} — {Math.max(0, d.capacity - slotsUsed(data.projects, d.id))} slots available
+              {d.name} — {capacity.data
+                ? Math.max(
+                  0,
+                  d.capacity -
+                    (capacity.data.domains.find((domain) => domain.id === d.id)
+                      ?.approved_projects ?? 0),
+                ) + ' slots available'
+                : 'Checking capacity…'}
             </option>
           ))}
         </select>
@@ -247,11 +259,19 @@ function EditProject({ project, onDone }: { project: Project; onDone: () => void
   );
 }
 export function Dashboard() {
-  const { user, data, preview, notify, simulateMerge, loading } = useCamp();
+  const { user, data: common, preview, notify, simulateMerge, loading: authLoading } = useCamp();
   const [formOpen, setFormOpen] = useState(false);
   const [revising, setRevising] = useState<Project>();
   const [editing, setEditing] = useState<Project>();
-  if (loading) return <Loading />;
+  const [page, setPage] = useState(1);
+  const read = useCampRead('get_my_dashboard', { p_page: page }, Boolean(user));
+  const data = {
+    ...common,
+    projects: read.data?.projects || [],
+    reviews: read.data?.reviews || [],
+    contributions: read.data?.contributions || [],
+  };
+  if (authLoading) return <Loading />;
   if (!user) {
     return (
       <div className='container page'>
@@ -259,15 +279,21 @@ export function Dashboard() {
       </div>
     );
   }
+  if (read.error) {
+    return (
+      <div className='container page'>
+        <WorkspaceNav />
+        <ReadError message={read.error} retry={read.reload} />
+      </div>
+    );
+  }
+  if (read.loading || !read.data) return <Loading />;
   const mine = data.projects.filter((p) => p.owner_id === user.id).sort((a, b) =>
     b.created_at.localeCompare(a.created_at)
   );
   const active = mine.find((p) => p.status !== 'rejected');
-  const summary = summarize(data.contributions).find((p) => p.github_id === user.github_id);
-  const contributions = data.contributions.filter((c) => c.github_user_id === user.github_id).sort((
-    a,
-    b,
-  ) => b.merged_at.localeCompare(a.merged_at));
+  const summary = read.data.summary;
+  const contributions = read.data.contributions;
   return (
     <div className='container page'>
       <WorkspaceNav />
@@ -348,6 +374,7 @@ export function Dashboard() {
                   <Status value={project.status} />
                 </div>
                 <p>{project.description}</p>
+                <ProjectRepoStats project={project} />
                 <span className='repo-reference'>{project.repo_owner}/{project.repo_name}</span>
                 <div className='owned-actions'>
                   {project.status === 'approved' && (
@@ -435,7 +462,7 @@ export function Dashboard() {
         {contributions.length
           ? (
             <div className='activity-list'>
-              {contributions.slice(0, 20).map((c) => (
+              {contributions.map((c) => (
                 <div className='activity-item' key={c.id}>
                   <GitPullRequest size={20} />
                   <div>
@@ -444,7 +471,7 @@ export function Dashboard() {
                       : <strong>{c.title}</strong>}
                     <p>
                       <Link to={`/projects/${c.project_id}`}>
-                        {data.projects.find((p) => p.id === c.project_id)?.title}
+                        {c.project_title}
                       </Link>{' '}
                       · {formatDate(c.merged_at)}
                     </p>
@@ -461,6 +488,7 @@ export function Dashboard() {
             </Empty>
           )}
       </section>
+      <Pagination page={page} total={read.data.total} onPage={setPage} />
       {formOpen && (
         <Modal
           title={revising ? 'Give your proposal another pass' : 'Plant the seed for a project'}
@@ -484,12 +512,11 @@ export function Dashboard() {
     </div>
   );
 }
-function ReviewCard({ project }: { project: Project }) {
+function ReviewCard({ project, domain }: { project: Project; domain: Domain }) {
   const { data, review, notify, preview, user } = useCamp();
   const [feedback, setFeedback] = useState(''),
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false);
-  const domain = data.domains.find((d) => d.id === project.domain_id)!;
   const decide = async (decision: ReviewDecision) => {
     setError('');
     setBusy(true);
@@ -524,6 +551,7 @@ function ReviewCard({ project }: { project: Project }) {
       <p>{project.description}</p>
       <h4>Contribution opportunities</h4>
       <p>{project.help_needed}</p>
+      <ProjectRepoStats project={project} />
       <div className='tags'>{project.tech_stack.map((tag) => <span key={tag}>{tag}</span>)}</div>
       <label>
         Feedback for the project owner<textarea
@@ -541,7 +569,7 @@ function ReviewCard({ project }: { project: Project }) {
         </div>
       )}
       <div className='review-actions'>
-        <span>{slotsUsed(data.projects, domain.id)} / {domain.capacity} approved projects</span>
+        <span>{domain.approved_projects ?? 0} / {domain.capacity} approved projects</span>
         <button
           className='button danger small-button'
           disabled={busy || user?.id === project.owner_id}
@@ -569,9 +597,19 @@ function ReviewCard({ project }: { project: Project }) {
   );
 }
 export function Review() {
-  const { user, role, data, loading } = useCamp();
+  const { user, role, data: common, loading: authLoading } = useCamp();
   const [domain, setDomain] = useState('all');
-  if (loading) return <Loading />;
+  const [page, setPage] = useState(1);
+  const read = useCampRead('list_review_proposals', {
+    p_domain: domain === 'all' ? null : domain,
+    p_page: page,
+  }, Boolean(user) && role !== 'participant');
+  const data = {
+    ...common,
+    projects: read.data?.projects || [],
+    domains: read.data?.domains || common.domains,
+  };
+  if (authLoading) return <Loading />;
   if (!user) {
     return (
       <div className='container page'>
@@ -590,6 +628,15 @@ export function Review() {
       </div>
     );
   }
+  if (read.error) {
+    return (
+      <div className='container page'>
+        <WorkspaceNav />
+        <ReadError message={read.error} retry={read.reload} />
+      </div>
+    );
+  }
+  if (read.loading || !read.data) return <Loading />;
   const assigned = data.domains.filter((d) =>
     role === 'admin' || data.mentors.some((m) => m.user_id === user.id && m.domain_id === d.id)
   );
@@ -610,9 +657,9 @@ export function Review() {
           <div className={`panel capacity-overview ${d.id}`} key={d.id}>
             <DomainIcon id={d.id} />
             <span>{d.name}</span>
-            <strong>{slotsUsed(data.projects, d.id)} / {d.capacity}</strong>
+            <strong>{d.approved_projects ?? 0} / {d.capacity}</strong>
             <progress
-              value={slotsUsed(data.projects, d.id)}
+              value={d.approved_projects ?? 0}
               max={d.capacity || 1}
               aria-label={`${d.name} used capacity`}
             />
@@ -620,11 +667,16 @@ export function Review() {
         ))}
       </div>
       <div className='review-heading'>
-        <h2>{queue.length} {queue.length === 1 ? 'proposal' : 'proposals'} awaiting review</h2>
+        <h2>
+          {read.data.total} {read.data.total === 1 ? 'proposal' : 'proposals'} awaiting review
+        </h2>
         <select
           aria-label='Filter review queue by domain'
           value={domain}
-          onChange={(e) => setDomain(e.target.value)}
+          onChange={(e) => {
+            setDomain(e.target.value);
+            setPage(1);
+          }}
         >
           <option value='all'>All assigned domains</option>
           {assigned.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
@@ -633,7 +685,13 @@ export function Review() {
       {queue.length
         ? (
           <div className='review-list'>
-            {queue.map((p) => <ReviewCard key={p.id} project={p} />)}
+            {queue.map((p) => (
+              <ReviewCard
+                key={p.id}
+                project={p}
+                domain={assigned.find((d) => d.id === p.domain_id)!}
+              />
+            ))}
           </div>
         )
         : (
@@ -641,10 +699,11 @@ export function Review() {
             <p>New proposals in your assigned domains will appear here.</p>
           </Empty>
         )}
+      <Pagination page={page} total={read.data.total} onPage={setPage} />
     </div>
   );
 }
-function CapacityForm({ id }: { id: DomainId }) {
+function CapacityForm({ id, approved = 0 }: { id: DomainId; approved?: number }) {
   const { data, setCapacity, notify } = useCamp();
   const d = data.domains.find((domain) => domain.id === id)!;
   const [value, setValue] = useState(d.capacity),
@@ -672,12 +731,12 @@ function CapacityForm({ id }: { id: DomainId }) {
           <DomainIcon id={id} size={17} />
           {d.name}
         </span>
-        <small>{slotsUsed(data.projects, id)} approved projects</small>
+        <small>{approved} approved projects</small>
       </label>
       <input
         aria-label={`${d.name} capacity`}
         type='number'
-        min={slotsUsed(data.projects, id)}
+        min={approved}
         max={1000}
         required
         value={value}
@@ -691,7 +750,8 @@ function CapacityForm({ id }: { id: DomainId }) {
   );
 }
 export function Admin() {
-  const { user, role, data, loading, updateSettings, assignMentor, notify } = useCamp();
+  const { user, role, data: common, loading: authLoading, updateSettings, assignMentor, notify } =
+    useCamp();
   const [start, setStart] = useState(''),
     [end, setEnd] = useState<string | null>(null),
     [registration, setRegistration] = useState<boolean | null>(null),
@@ -700,7 +760,15 @@ export function Admin() {
   const [mentor, setMentor] = useState(''),
     [domain, setDomain] = useState<DomainId>('web-dev'),
     [mentorError, setMentorError] = useState('');
-  if (loading) return <Loading />;
+  const [profileQuery, setProfileQuery] = useState(''),
+    [profileSearch, setProfileSearch] = useState(''),
+    [auditPage, setAuditPage] = useState(1);
+  const read = useCampRead('get_admin_overview', {
+    p_profile_query: profileSearch,
+    p_page: auditPage,
+  }, Boolean(user) && role === 'admin');
+  const data = { ...common, ...(read.data || {}) };
+  if (authLoading) return <Loading />;
   if (!user) {
     return (
       <div className='container page'>
@@ -718,6 +786,15 @@ export function Admin() {
       </div>
     );
   }
+  if (read.error) {
+    return (
+      <div className='container page'>
+        <WorkspaceNav />
+        <ReadError message={read.error} retry={read.reload} />
+      </div>
+    );
+  }
+  if (!read.data) return <Loading />;
   const startValue = start ||
     (data.settings.starts_at ? new Date(data.settings.starts_at).toISOString().slice(0, 16) : '');
   const endValue = end ??
@@ -759,7 +836,9 @@ export function Admin() {
             <h2>Project capacities</h2>
             <Blocks size={20} />
           </div>
-          {data.domains.map((d) => <CapacityForm key={`${d.id}-${d.capacity}`} id={d.id} />)}
+          {data.domains.map((d) => (
+            <CapacityForm key={`${d.id}-${d.capacity}`} id={d.id} approved={d.approved_projects} />
+          ))}
         </section>
         <section className='panel'>
           <div className='panel-title'>
@@ -819,6 +898,28 @@ export function Admin() {
             }}
           >
             <label>
+              Find a registered builder<input
+                type='search'
+                aria-label='Search registered builders'
+                value={profileQuery}
+                onChange={(e) => setProfileQuery(e.target.value)}
+                placeholder='GitHub username'
+              />
+            </label>
+            <button
+              type='button'
+              className='button secondary small-button'
+              onClick={() => {
+                setProfileSearch(profileQuery);
+                setMentor('');
+              }}
+            >
+              Search builders
+            </button>
+            <p className='fine-print'>
+              Showing {data.profiles.length} of {read.data.total_profiles} matching accounts.
+            </p>
+            <label>
               Registered builder<select
                 required
                 value={mentor}
@@ -843,7 +944,8 @@ export function Admin() {
               <div key={`${m.user_id}-${m.domain_id}`}>
                 <span>
                   <strong>
-                    @{data.profiles.find((p) => p.id === m.user_id)?.username ||
+                    @{(data.mentor_profiles || data.profiles).find((p) => p.id === m.user_id)
+                      ?.username ||
                       'Registered mentor'}
                   </strong>
                   <small>{data.domains.find((d) => d.id === m.domain_id)?.name}</small>
@@ -883,6 +985,7 @@ export function Admin() {
             {data.projects.filter((p) => p.status === 'approved').map((p) => (
               <div key={p.id}>
                 <strong>{p.title}</strong>
+                <ProjectRepoStats project={p} />
                 <span>
                   {p.last_sync_error
                     ? <span className='error-text'>{p.last_sync_error}</span>
@@ -895,6 +998,65 @@ export function Admin() {
           </div>
         </section>
       </div>
+      <section className='panel'>
+        <div className='panel-title'>
+          <h2>Recent synchronization runs</h2>
+          <button className='text-link' onClick={read.reload}>Refresh monitoring</button>
+        </div>
+        {read.data.sync_runs.length
+          ? (
+            <div className='activity-list'>
+              {read.data.sync_runs.map((run) => (
+                <div className='activity-item' key={run.id}>
+                  <span
+                    className={`status ${
+                      run.status === 'success'
+                        ? 'status-approved'
+                        : run.status === 'running'
+                        ? 'status-pending'
+                        : 'status-rejected'
+                    }`}
+                  >
+                    {run.status}
+                  </span>
+                  <div>
+                    <strong>{new Date(run.started_at).toLocaleString()}</strong>
+                    <p>
+                      {run.projects_checked} projects checked · {run.failed_projects} need retry
+                    </p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )
+          : (
+            <p>
+              No sync runs yet. Run the Sync contributions workflow after configuring its secrets.
+            </p>
+          )}
+      </section>
+      <section className='panel'>
+        <h2>Administrative activity</h2>
+        {read.data.audit_logs.length
+          ? (
+            <div className='activity-list'>
+              {read.data.audit_logs.map((record) => (
+                <div className='activity-item' key={record.id}>
+                  <ShieldCheck size={18} />
+                  <div>
+                    <strong>{record.action.replaceAll('.', ' ').replaceAll('_', ' ')}</strong>
+                    <p>
+                      {record.actor_username || 'Camp organizer'} ·{' '}
+                      {new Date(record.created_at).toLocaleString()}
+                    </p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )
+          : <p>No administrative actions recorded yet.</p>}
+        <Pagination page={auditPage} total={read.data.total_audit_logs} onPage={setAuditPage} />
+      </section>
     </div>
   );
 }

@@ -17,6 +17,21 @@ describe('camp preview workflows', () => {
     );
     expect(screen.getByText('Do I need open-source experience?')).toBeTruthy();
   });
+  it('places the first-block CTA after the worlds and keeps FAQ at the bottom', () => {
+    render(<App />);
+    const headings = screen.getAllByRole('heading').map((node) => node.textContent);
+    const world = headings.findIndex((text) => text?.includes('Three worlds.'));
+    const cta = headings.findIndex((text) => text?.includes('Ready to place'));
+    const projects = headings.findIndex((text) => text?.includes('Good projects need'));
+    const mentors = headings.findIndex((text) => text?.includes('A little guidance.'));
+    const faq = headings.findIndex((text) => text?.includes('A few questions'));
+    expect(world).toBeGreaterThan(-1);
+    expect(cta).toBeGreaterThan(world);
+    expect(projects).toBeGreaterThan(cta);
+    expect(mentors).toBeGreaterThan(projects);
+    expect(faq).toBeGreaterThan(mentors);
+    expect(document.querySelector('main > :last-child')?.id).toBe('faq');
+  });
   it('filters the directory by domain and search, and clears empty results', async () => {
     window.history.replaceState({}, '', '/projects');
     render(<App />);

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import {
   BookOpen,
@@ -19,32 +19,46 @@ import {
   External,
   Loading,
   PageHeading,
+  Pagination,
   ProjectCard,
+  ProjectRepoStats,
+  ReadError,
   Status,
 } from '../components/UI';
 import { World } from '../components/World';
 import { formatDate, safeExternalUrl } from '../lib/rules';
+import { useCampRead } from '../lib/use-camp-read';
+import { useDebouncedSearch } from '../lib/use-debounced-search';
 
 export function Projects() {
-  const { data, preview, loading } = useCamp();
+  const { data, preview } = useCamp();
   const [params, setParams] = useSearchParams();
   const [list, setList] = useState(false);
   const domain = params.get('domain') || 'all',
     search = params.get('q') || '',
     tech = params.get('tech') || '';
-  const all = data.projects.filter((p) => p.status === 'approved');
-  const results = all.filter((p) =>
-    (domain === 'all' || p.domain_id === domain) && (!tech || p.tech_stack.includes(tech)) &&
-    `${p.title} ${p.description} ${p.tech_stack.join(' ')} ${p.help_needed}`.toLowerCase().includes(
-      search.toLowerCase(),
-    )
-  );
+  const page = Math.min(100000, Math.max(1, Math.floor(Number(params.get('page')) || 1)));
+  const read = useCampRead('list_projects', {
+    p_domain: domain === 'all' ? null : domain,
+    p_search: search,
+    p_technology: tech || null,
+    p_page: page,
+  });
+  const results = read.data?.items || [];
+  const allTechnologies = read.data?.technologies ||
+    [...new Set(results.flatMap((p) => p.tech_stack))];
   const set = (key: string, value: string) => {
     const next = new URLSearchParams(params);
+    if (key !== 'page') next.delete('page');
     if (value && value !== 'all') next.set(key, value);
     else next.delete(key);
     setParams(next, { replace: true });
   };
+  const [searchInput, setSearchInput] = useDebouncedSearch(
+    search,
+    preview,
+    (value) => set('q', value),
+  );
   return (
     <div className='container page'>
       <PageHeading
@@ -66,8 +80,8 @@ export function Projects() {
           <input
             aria-label='Search projects'
             placeholder='Search projects, technologies, or contribution needs…'
-            value={search}
-            onChange={(e) => set('q', e.target.value)}
+            value={searchInput}
+            onChange={(e) => setSearchInput(e.target.value)}
           />
         </div>
         <label className='tech-filter'>
@@ -78,16 +92,14 @@ export function Projects() {
             onChange={(e) => set('tech', e.target.value)}
           >
             <option value=''>All technologies</option>
-            {[...new Set(all.flatMap((p) => p.tech_stack))].sort().map((value) => (
-              <option key={value}>{value}</option>
-            ))}
+            {allTechnologies.map((value) => <option key={value}>{value}</option>)}
           </select>
         </label>
       </div>
       <div className='directory-subbar'>
         <div className='filter-tabs' role='group' aria-label='Filter by domain'>
           <button className={domain === 'all' ? 'active' : ''} onClick={() => set('domain', 'all')}>
-            All projects <span>{all.length}</span>
+            All projects <span>{read.data?.all_projects ?? '—'}</span>
           </button>
           {data.domains.map((d) => (
             <button
@@ -120,9 +132,11 @@ export function Projects() {
         </div>
       </div>
       <p className='result-count'>
-        {results.length} {results.length === 1 ? 'project' : 'projects'} to explore
+        {read.data?.total ?? '—'} projects to explore
       </p>
-      {loading
+      {read.error
+        ? <ReadError message={read.error} retry={read.reload} />
+        : read.loading
         ? <Loading />
         : results.length
         ? (
@@ -138,14 +152,29 @@ export function Projects() {
             </button>
           </Empty>
         )}
+      <Pagination
+        page={page}
+        total={read.data?.total || 0}
+        onPage={(value) => set('page', String(value))}
+      />
     </div>
   );
 }
 export function ProjectDetails() {
   const { id } = useParams();
-  const { data, preview, loading } = useCamp();
-  const project = data.projects.find((p) => p.id === id);
-  if (loading) return <Loading />;
+  const { data, preview } = useCamp();
+  const [page, setPage] = useState(1);
+  useEffect(() => setPage(1), [id]);
+  const read = useCampRead('get_project_details', { p_project: id, p_page: page }, Boolean(id));
+  const project = read.data?.project;
+  if (read.error) {
+    return (
+      <div className='container page'>
+        <ReadError message={read.error} retry={read.reload} />
+      </div>
+    );
+  }
+  if (read.loading) return <Loading />;
   if (!project) {
     return (
       <div className='container page'>
@@ -157,10 +186,7 @@ export function ProjectDetails() {
     );
   }
   const domain = data.domains.find((d) => d.id === project.domain_id)!;
-  const contributions = data.contributions.filter((c) => c.project_id === project.id).sort((a, b) =>
-    b.merged_at.localeCompare(a.merged_at)
-  );
-  const authors = [...new Set(contributions.map((c) => c.author_login))];
+  const contributions = read.data?.contributions || [];
   const deployment = safeExternalUrl(project.deployment_url);
   return (
     <div className='container page'>
@@ -173,8 +199,13 @@ export function ProjectDetails() {
           </span>
           <h1>{project.title}</h1>
           <div className='owner-line'>
-            <Avatar username={project.repo_owner} />
-            <Link to={`/contributors/${project.repo_owner}`}>{project.repo_owner}</Link>
+            <Avatar
+              username={project.owner_username || project.repo_owner}
+              avatarUrl={project.owner_avatar_url}
+            />
+            <Link to={`/contributors/${project.owner_username || project.repo_owner}`}>
+              {project.owner_username || project.repo_owner}
+            </Link>
             <span>·</span>
             <Status value={project.status} />
           </div>
@@ -225,7 +256,7 @@ export function ProjectDetails() {
             {contributions.length
               ? (
                 <div className='activity-list'>
-                  {contributions.slice(0, 20).map((c) => (
+                  {contributions.map((c) => (
                     <div className='activity-item' key={c.id}>
                       <GitPullRequest size={18} />
                       <div>
@@ -247,6 +278,7 @@ export function ProjectDetails() {
                   <p>Start with a small issue and open a pull request on GitHub.</p>
                 </Empty>
               )}
+            <Pagination page={page} total={read.data?.total || 0} onPage={setPage} />
           </section>
         </div>
         <aside>
@@ -254,12 +286,13 @@ export function ProjectDetails() {
             <World biome={domain.id} compact />
           </div>
           <div className='panel project-stats'>
+            <ProjectRepoStats project={project} />
             <div>
-              <strong>{contributions.length}</strong>
+              <strong>{project.merged_prs ?? 0}</strong>
               <span>merged pull requests</span>
             </div>
             <div>
-              <strong>{authors.length}</strong>
+              <strong>{project.contributors_count ?? 0}</strong>
               <span>contributors</span>
             </div>
             <div>

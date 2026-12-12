@@ -3,10 +3,10 @@
 A Minecraft-inspired camp platform: original voxel landscapes, project discovery,
 GitHub sign-in, proposal review, contribution tracking, and optional Starter Quests.
 
-The week-one implementation uses React + Vite + TypeScript + Tailwind, Supabase
-Auth/PostgreSQL/Edge Functions, and a scheduled GitHub Actions contribution sync.
-The existing domain placeholder directories are retained; participant code stays
-in participants’ personal GitHub repositories.
+The week-one implementation uses React + Vite + TypeScript + Tailwind, a Node.js
+caching and API server (`server/`), Supabase Auth/PostgreSQL, and a scheduled
+GitHub Actions contribution sync. The existing domain placeholder directories are retained;
+participant code stays in participants’ personal GitHub repositories.
 
 ## Run locally
 
@@ -17,8 +17,9 @@ npm ci
 npm run dev
 ```
 
-Open the URL printed by Vite. With no Supabase variables, the application enters
-an explicitly labeled browser-local preview. Its six projects, contributors,
+Open the URL printed by Vite. Development defaults to an explicitly labeled
+browser-local preview. For a preview build, copy `.env.example` to `.env.local`
+or run `VITE_APP_MODE=preview npm run build`. Its six projects, contributors,
 mentor, and activity are illustrative; they are never inserted into a live database.
 
 To try the complete workflow:
@@ -37,39 +38,44 @@ Starter Quest reading progress is a separate optional browser-local checklist.
 
 ## Connect the live backend
 
-### 1. Database and function
+### 1. Database migrations
 
-Create a Supabase Free project. Use the Supabase CLI to apply the tracked migration:
+No Supabase project exists yet. In the organizer’s Supabase account, create a new
+Free project, choose its region, and save its database password securely. Wait for
+provisioning, then copy its project reference, Project URL, public publishable
+(or legacy anon) key, and service-role secret from the project settings. The database
+password and service-role key stay in the Node backend / GitHub Actions environment and
+must never be placed in `VITE_*` frontend variables.
+
+From this directory, use the Supabase CLI to apply **all** tracked migrations in
+order (including `202612050002_read_models.sql`):
 
 ```sh
 npx supabase login
 npx supabase link --project-ref YOUR_PROJECT_REF
 npx supabase db push
-npx supabase functions deploy camp-api
 ```
 
 The migration starts registration **closed**. It creates three domains with twelve
 slots each, verified-identity profile provisioning, SELECT-only browser grants,
 RLS policies, review/audit records, rate limiting, and service-only transactional RPCs.
-Do not apply `supabase/tests/bootstrap.sql` or `supabase/tests/camp.sql` to production.
+The files under `supabase/tests/` are destructive disposable-database fixtures;
+never apply them to the camp project.
 
-Create an ignored `.env.supabase` file containing:
+For the Node.js backend (`server/index.mjs`), configure these server environment variables
+(in `.env.local` locally, or in your Node host's environment):
 
 ```dotenv
+SUPABASE_URL=https://YOUR_PROJECT_REF.supabase.co
+SUPABASE_ANON_KEY=YOUR_PUBLIC_ANON_OR_PUBLISHABLE_KEY
+SUPABASE_SERVICE_ROLE_KEY=YOUR_SERVICE_ROLE_KEY
 FRONTEND_URLS=https://YOUR_CAMP.pages.dev,http://localhost:5173,http://127.0.0.1:5173
 # Optional read-only token for public GitHub API verification at a higher rate limit:
 GITHUB_READ_TOKEN=
 ```
 
-Then set function secrets:
-
-```sh
-npx supabase secrets set --env-file .env.supabase
-```
-
-`SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` are provided by the Supabase function
-environment. Every request is verified with `auth.getUser`; the function's gateway
-JWT setting is intentionally disabled to support current asymmetric session tokens.
+Every write request is verified with Supabase Auth (`auth/v1/user`), checked against the
+caller's verified GitHub profile and rate limit, and executed via service-role RPCs.
 Only configured origins receive CORS access. The handler accepts no caller-supplied
 actor identity or roles.
 
@@ -91,15 +97,19 @@ http://localhost:5173/auth/callback
 http://127.0.0.1:5173/auth/callback
 ```
 
-Copy `.env.example` to `.env.local` and set both public frontend values:
+Copy `.env.example` to `.env.local`, switch explicitly to live mode, and set the
+public frontend values:
 
 ```dotenv
+VITE_APP_MODE=live
 VITE_SUPABASE_URL=https://YOUR_PROJECT_REF.supabase.co
 VITE_SUPABASE_ANON_KEY=YOUR_PUBLIC_ANON_OR_PUBLISHABLE_KEY
 ```
 
-Restart Vite after changing environment variables. The preview disappears when
-the live backend is configured. Use the public key only; never put the service-role
+Restart Vite after changing environment variables. `VITE_APP_MODE=live` never
+falls back to sample data; a production build fails if the live configuration is
+missing or invalid. Only `VITE_APP_MODE=preview` deliberately enables a preview
+build. Use the public key only; never put the service-role
 key, OAuth secret, or GitHub token in a `VITE_` variable.
 
 ### 3. First administrator
@@ -117,19 +127,40 @@ on conflict do nothing;
 Refresh the application. Open **My camp → Camp settings** to configure UTC camp
 dates, assign registered mentors, set domain capacities, and open registration.
 
-## Deploy the frontend on Cloudflare Pages Free
+## Run and deploy with the Node caching backend
 
-Connect the camp repository to Cloudflare Pages using its Git integration:
+### Option A: Single Node.js service (serves both `dist/` and `/api/camp/*`)
 
-- Framework: Vite / React.
-- Root directory: the directory containing this `package.json`.
-- Build command: `npm run build`.
-- Output directory: `dist`.
-- Node.js: 24.
-- Build variables: `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`.
+Build the frontend and start the Node.js 24 caching backend:
 
-Use the free `pages.dev` address. Add that exact origin to the function's
-`FRONTEND_URLS` and its `/auth/callback` URL to Supabase's redirect allowlist.
+```sh
+npm run build
+SUPABASE_URL=https://YOUR_PROJECT_REF.supabase.co \
+SUPABASE_ANON_KEY=YOUR_PUBLIC_ANON_OR_PUBLISHABLE_KEY \
+SUPABASE_SERVICE_ROLE_KEY=YOUR_SERVICE_ROLE_KEY \
+FRONTEND_URLS=https://YOUR_CAMP_DOMAIN \
+npm start
+```
+
+For local live-mode development, run the caching backend (`npm run start:server`) alongside
+`npm run dev`; Vite proxies `/api/*` to `http://127.0.0.1:8787`.
+
+### Option B: Separate static frontend (e.g. Cloudflare Pages) + Node backend
+
+1. Deploy the Node backend (`npm run start:server`) with `SUPABASE_URL`,
+   `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, optional `GITHUB_READ_TOKEN`,
+   and `FRONTEND_URLS=https://YOUR_CAMP.pages.dev`.
+2. Connect the static frontend to Cloudflare Pages (or any static host):
+   - Framework: Vite / React.
+   - Root directory: the directory containing this `package.json`.
+   - Build command: `npm run build`.
+   - Output directory: `dist`.
+   - Node.js: 24.
+   - Build variables: `VITE_APP_MODE=live`, `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`,
+     and `VITE_API_BASE_URL=https://YOUR_NODE_BACKEND_URL`.
+
+Add the frontend origin to the Node backend's `FRONTEND_URLS` and add its
+`/auth/callback` URL to Supabase's redirect allowlist.
 Keep the build output free of a top-level `404.html`; Pages' default SPA fallback
 then supports direct links such as `/projects/PROJECT_ID`.
 
@@ -142,9 +173,9 @@ to be completed in the organizer's accounts; this repository contains no credent
 Keep this camp repository public to use free standard GitHub-hosted Actions runners.
 Add these **repository Actions secrets**:
 
-| Secret | Value |
-| --- | --- |
-| `SUPABASE_URL` | Live Supabase project URL |
+| Secret                      | Value                                               |
+| --------------------------- | --------------------------------------------------- |
+| `SUPABASE_URL`              | Live Supabase project URL                           |
 | `SUPABASE_SERVICE_ROLE_KEY` | Backend service-role key; never a frontend variable |
 
 Enable **Sync contributions** on the default branch. It runs at minutes 17 and 47
@@ -158,29 +189,78 @@ reading paginated closed PRs. Only actual human merges after project approval an
 inside the configured camp period are credited. It retains GitHub IDs for authors
 who have not yet signed in. Repeated runs upsert by repository ID + PR number.
 
-Checkpoints advance only after all pages and database writes succeed. A six-hour
+Stars and open issues are cached in project records. Issues are counted from every
+page of the open-issues endpoint with pull requests excluded; GitHub’s combined
+`open_issues_count` field is not used. A real zero, an unknown count, and a disabled
+issue tracker have different UI states. Each successful metadata snapshot is atomic.
+A failed metadata refresh retains the previous counts and timestamp, and does not
+block valid PR progress; a PR failure likewise does not discard fresh metadata.
+
+PR checkpoints advance only after all pages and database writes succeed. A six-hour
 overlap catches updates around the prior run; failures preserve the prior checkpoint
 and statistics. Changing camp dates resets checkpoints for backfill, including when
 an older job is still running. A 200-page safety limit fails visibly rather than
 silently skipping history. No participant code is checked out or executed.
 
-The admin screen lists per-project sync times and failures. Detailed run records
-are in `sync_runs`; privileged mutation history is in `audit_logs`, both restricted
-to administrators. The public board displays sync timing and describes its statistics
-as activity, without XP weights or prize eligibility claims.
+The admin screen shows per-project snapshots/errors, recent synchronization runs,
+and paginated administrative activity. Raw `sync_runs` and `audit_logs` remain
+restricted to administrators. Public health includes pending/failed counts and the
+last **complete** run, rather than the newest timestamp of any one repository.
+Camp-window changes invalidate that time; an approval or date change during a run
+prevents it from being reported as complete.
+
+The leaderboard includes registered camp GitHub accounts with at least one eligible
+merge. Every eligible merge counts once, including on the author’s own project.
+Numeric GitHub IDs preserve credit earned before registration or a username change.
+Equal counts use ranks 1, 1, 3, with stable username/ID ordering. Domain filters affect
+ranking; username search and 25-row pagination happen after ranking. Milestone badges
+always use whole-camp totals. There are no XP weights or prize eligibility claims.
+
+## Frontend/backend connections
+
+The homepage keeps this order: hero and inventory → Three worlds → first-block CTA
+→ featured projects → how it works → mentors → FAQ → footer.
+The shared provider loads authentication and cached configuration via the `/api/camp/bootstrap`
+caching proxy. Public reads (`get_home_summary`, `list_projects`, `get_project_details`,
+`get_leaderboard`, `get_contributor`) route through the Node.js caching backend (`server/index.mjs`
+and `server/handler.mjs`), which caches responses with TTL + stale-while-revalidate,
+coalesces concurrent requests, and evaluates project and leaderboard searches in memory instead
+of forwarding every search to Supabase. The browser also debounces live searches, caches reads
+in memory, and filters cached catalogs locally before hitting the backend. Each page cancels
+obsolete requests, supports section-level retry, refreshes on focus (after a cooldown), and
+invalidates caches after writes.
+
+| Surface                              | Read RPC                | Visibility / behavior                                 |
+| ------------------------------------ | ----------------------- | ----------------------------------------------------- |
+| Home counters, capacity, mentors     | `get_home_summary`      | Public aggregates                                     |
+| Featured cards and project directory | `list_projects`         | Approved projects; domain, technology, search, paging |
+| Project detail and merge history     | `get_project_details`   | RLS-visible project; paged history                    |
+| Leaderboard                          | `get_leaderboard`       | Registered contributors; server-calculated ranks      |
+| Contributor profile                  | `get_contributor`       | Canonical GitHub identity and paged history           |
+| Builder’s hub                        | `get_my_dashboard`      | Signed-in caller’s projects, feedback, and history    |
+| Mentor queue                         | `list_review_proposals` | Assigned domains, or administrator                    |
+| Camp settings and monitoring         | `get_admin_overview`    | Administrator; profile search, sync runs, paged audit |
+
+`POST /api/camp/write` in `server/write.mjs` handles `submit_project`,
+`review_project`, `update_project`, `set_capacity`, `assign_mentor`, and `update_settings`,
+invalidating cached reads upon success. There are
+no privileged direct browser writes. Starter inventory interactions and optional
+reading progress stay browser-local. Repository metadata and complete-run writes
+are service-role-only RPCs used by the scheduled job.
 
 ## Verification
 
 ```sh
 npm test
-npm run test:edge
-npm run build
+VITE_APP_MODE=preview npm run build
 ```
 
 UI tests exercise directory filtering, proposal submission → changes requested →
 resubmission → approval → discovery, simulated contributions, badges, optional lessons,
 access guards, and full-domain rejection. Sync tests cover verified merge eligibility,
-pagination, overlap, retries, and backfill limits. The Edge Function is checked with Deno.
+pagination, overlap, retries, and backfill limits. Backend tests cover in-memory caching,
+catalog filtering, auth boundaries, GitHub repository ownership verification, and cache
+invalidation on writes.
 
 Database checks need PostgreSQL 16+ and `psql`. They reset only a disposable database
 named **oscc_test**; the runner refuses any other database name:
@@ -189,11 +269,14 @@ named **oscc_test**; the runner refuses any other database name:
 DATABASE_URL=postgresql://USER:PASSWORD@localhost:5432/oscc_test npm run test:db
 ```
 
-They apply the real migration, emulate Supabase's auth roles and identity tables,
+They discover and apply every migration in filename order, emulate Supabase's auth roles and identity tables,
 verify browser privileges and RLS, test mentor boundaries, self-review, feedback,
 resubmission, rate limits, audit records, and contribution deduplication, and launch
 two concurrent approval sessions for the final slot. Exactly one must succeed.
-The GitHub CI workflow runs these against an isolated PostgreSQL 16 container.
+Read-model tests additionally cover server-side ranking and paging, pre-registration
+credit, own-project merges, canonical identity, private workspace scopes, zero/disabled
+metadata, and sync health. The GitHub CI workflow runs these against an isolated
+PostgreSQL 16 container and builds explicitly in preview mode.
 
 Before launch, use real organizer/test accounts to verify OAuth redirects, live
 repository ownership checks, a complete approval, and a real merged PR appearing

@@ -1,10 +1,20 @@
 import { Link } from 'react-router-dom';
-import { ExternalLink, GitFork, Github, LoaderCircle, Pickaxe, X } from 'lucide-react';
-import { type ReactNode, useEffect, useRef } from 'react';
-import type { DomainId, Project } from '../types';
+import {
+  CircleDot,
+  Clock,
+  ExternalLink,
+  GitFork,
+  Github,
+  LoaderCircle,
+  Pickaxe,
+  Star,
+  X,
+} from 'lucide-react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
+import type { DomainId, Project, SyncHealth } from '../types';
 import { useCamp } from '../context/CampContext';
 import { World } from './World';
-import { statusLabel } from '../lib/rules';
+import { formatDate, statusLabel } from '../lib/rules';
 import { PixelItem } from './PixelItem';
 
 export function CampMark({ small = false }: { small?: boolean }) {
@@ -71,19 +81,35 @@ export function Status({ value }: { value: string }) {
   return <span className={`status status-${value}`}>{statusLabel(value)}</span>;
 }
 export function Avatar(
-  { username, size = 'normal' }: { username: string; size?: 'normal' | 'small' | 'large' },
+  { username, size = 'normal', avatarUrl }: {
+    username: string;
+    size?: 'normal' | 'small' | 'large';
+    avatarUrl?: string;
+  },
 ) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => setFailed(false), [avatarUrl]);
   const color = [...username].reduce((sum, char) => sum + char.charCodeAt(0), 0) % 4;
   return (
     <span className={`avatar avatar-${color} ${size}`} aria-label={`${username} avatar`}>
-      {username.slice(0, 2).toUpperCase()}
+      {avatarUrl?.startsWith('https://') && !failed
+        ? (
+          <img
+            src={avatarUrl}
+            alt=''
+            loading='lazy'
+            referrerPolicy='no-referrer'
+            onError={() => setFailed(true)}
+          />
+        )
+        : username.slice(0, 2).toUpperCase()}
     </span>
   );
 }
 export function ProjectCard({ project }: { project: Project }) {
   const { data, preview } = useCamp();
   const domain = data.domains.find((d) => d.id === project.domain_id);
-  const count = data.contributions.filter((c) => c.project_id === project.id).length;
+  const count = project.merged_prs ?? 0;
   return (
     <article className={`project-card ${project.domain_id}`}>
       <Link
@@ -118,9 +144,15 @@ export function ProjectCard({ project }: { project: Project }) {
         <div className='tags'>
           {project.tech_stack.slice(0, 3).map((tag) => <span key={tag}>{tag}</span>)}
         </div>
+        <ProjectRepoStats project={project} />
         <div className='project-card-footer'>
           <span>
-            <Avatar username={project.repo_owner} size='small' /> {project.repo_owner}
+            <Avatar
+              username={project.owner_username || project.repo_owner}
+              avatarUrl={project.owner_avatar_url}
+              size='small'
+            />{' '}
+            {project.owner_username || project.repo_owner}
           </span>
           <span title={preview ? 'Illustrative preview activity' : 'Verified merged pull requests'}>
             <GitFork size={14} /> {count} merged
@@ -212,5 +244,146 @@ export function External(
       {children}
       <ExternalLink size={14} />
     </a>
+  );
+}
+
+export function ReadError({ message, retry }: { message: string; retry: () => void }) {
+  return (
+    <div className='error-banner' role='alert'>
+      <span>{message}</span>
+      <button className='text-link' onClick={retry}>Retry this section</button>
+    </div>
+  );
+}
+export function Pagination(
+  { page, total, pageSize = 25, onPage }: {
+    page: number;
+    total: number;
+    pageSize?: number;
+    onPage: (page: number) => void;
+  },
+) {
+  if (total <= pageSize && page === 1) return null;
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  return (
+    <nav className='pagination' aria-label='Results pages'>
+      <span>Page {page} of {pages} · {total} results</span>
+      <button
+        className='button secondary small-button'
+        disabled={page <= 1}
+        onClick={() => onPage(page - 1)}
+      >
+        Previous
+      </button>
+      <button
+        className='button secondary small-button'
+        disabled={page >= pages}
+        onClick={() => onPage(page + 1)}
+      >
+        Next
+      </button>
+    </nav>
+  );
+}
+export function SyncStatus({ health }: { health: SyncHealth }) {
+  const { preview } = useCamp();
+  return (
+    <div className='sync-status'>
+      <span className='sync-note'>
+        <Clock size={14} />
+        {preview
+          ? 'Illustrative preview activity'
+          : health.last_complete_sync_at
+          ? `Last complete check: ${new Date(health.last_complete_sync_at).toLocaleString()}`
+          : 'Awaiting the first complete sync'}
+      </span>
+      {!preview && (health.pending_projects + health.failed_projects > 0) && (
+        <p>
+          {health.pending_projects} projects awaiting a first contribution sync ·{' '}
+          {health.failed_projects} need a retry. Existing totals are retained.
+        </p>
+      )}
+      <p>
+        {preview
+          ? 'Sample data is isolated from the live camp.'
+          : 'GitHub checks are scheduled every 30 minutes; scheduling delays may occur.'}
+      </p>
+    </div>
+  );
+}
+export function ProjectRepoStats({ project }: { project: Project }) {
+  const { preview } = useCamp();
+  const hasStars = typeof project.stars_count === 'number',
+    hasIssues = typeof project.open_issues_count === 'number';
+  const display = (count: number) =>
+    new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 }).format(
+      count,
+    );
+  const starLabel = hasStars ? `${project.stars_count} GitHub stars` : 'GitHub stars awaiting sync';
+  const issueLabel = project.has_issues === false
+    ? 'Issue tracker disabled'
+    : hasIssues
+    ? `${project.open_issues_count} open issues, excluding pull requests`
+    : 'Open issues awaiting sync';
+  const stars = (
+    <>
+      <Star size={14} />
+      <span>{hasStars ? display(project.stars_count!) : '—'} stars</span>
+    </>
+  );
+  const issues = (
+    <>
+      <CircleDot size={14} />
+      <span>
+        {project.has_issues === false
+          ? 'Issues disabled'
+          : `${hasIssues ? display(project.open_issues_count!) : '—'} open issues`}
+      </span>
+    </>
+  );
+  return (
+    <div
+      className='project-repo-stats'
+      aria-label='GitHub repository statistics'
+      title={preview
+        ? 'Illustrative preview counts'
+        : project.metadata_synced_at
+        ? `Repository counts checked ${new Date(project.metadata_synced_at).toLocaleString()}`
+        : 'Repository counts awaiting a complete sync'}
+    >
+      {!preview && hasStars
+        ? (
+          <a
+            href={`${project.repo_url}/stargazers`}
+            aria-label={starLabel}
+            title={starLabel}
+            target='_blank'
+            rel='noopener noreferrer'
+          >
+            {stars}
+          </a>
+        )
+        : <span aria-label={starLabel} title={starLabel}>{stars}</span>}
+      {!preview && hasIssues && project.has_issues !== false
+        ? (
+          <a
+            href={`${project.repo_url}/issues?q=is%3Aissue%20is%3Aopen`}
+            aria-label={issueLabel}
+            title={issueLabel}
+            target='_blank'
+            rel='noopener noreferrer'
+          >
+            {issues}
+          </a>
+        )
+        : <span aria-label={issueLabel} title={issueLabel}>{issues}</span>}
+      {!preview && project.metadata_synced_at && (
+        <small className='repo-freshness'>Checked {formatDate(project.metadata_synced_at)}</small>
+      )}
+      {project.metadata_sync_error && <small>Last known counts · refresh delayed</small>}
+      {(!hasStars || (!hasIssues && project.has_issues !== false)) && (
+        <small>Awaiting GitHub sync</small>
+      )}
+    </div>
   );
 }

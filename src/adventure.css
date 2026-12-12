@@ -1510,3 +1510,42 @@ textarea:focus-visible {
     font-size: 1rem;
   }
 }
+
+/* Live data controls share the camp palette without competing with the artwork. */
+.avatar { overflow: hidden; }
+.avatar img { width: 100%; height: 100%; object-fit: cover; image-rendering: auto; }
+.project-repo-stats,
+.project-stats > .project-repo-stats {
+  display: flex;
+  flex-flow: row wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding-block: 12px;
+  font-size: .78rem;
+  color: var(--muted);
+}
+.project-repo-stats > a,
+.project-repo-stats > span { display: inline-flex; align-items: center; gap: 6px; }
+.project-repo-stats svg { color: var(--amber); flex-shrink: 0; }
+.project-repo-stats > :nth-child(2) svg { color: var(--sage); }
+.project-repo-stats small { width: 100%; color: var(--amber); font-size: .72rem; }
+.project-repo-stats a:hover { color: var(--text); text-decoration: underline; }
+.project-card .project-repo-stats { margin-top: auto; }
+.leaderboard-controls { display: flex; align-items: stretch; gap: 14px; margin-block: 24px 16px; }
+.leaderboard-controls .search-field { flex: 1; }
+.leaderboard-controls select { width: auto; min-width: 190px; }
+.pagination { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 12px; padding-block: 24px; }
+.pagination > span { margin-right: auto; color: var(--muted); font-size: .8rem; }
+.sync-status { padding: 16px 20px; border: 1px solid var(--line); border-left: 3px solid var(--teal); background: var(--panel); border-radius: 3px; }
+.sync-status p { margin: 6px 0 0; font-size: .78rem; color: var(--muted); }
+.sync-status .sync-note { margin: 0; color: var(--teal); }
+.sync-project-list .project-repo-stats { padding-block: 6px; }
+.admin-grid ~ .panel { margin-top: 24px; }
+@media (max-width: 620px) {
+  .leaderboard-controls { flex-direction: column; }
+  .leaderboard-controls select { width: 100%; }
+  .pagination { gap: 10px; justify-content: space-between; }
+  .pagination > span { width: 100%; }
+  .error-banner { align-items: flex-start; flex-wrap: wrap; }
+}
+.project-repo-stats .repo-freshness { color: var(--muted); }

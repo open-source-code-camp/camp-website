@@ -8,6 +8,7 @@ export interface Domain {
   biome: string;
   description: string;
   capacity: number;
+  approved_projects?: number;
 }
 export interface Profile {
   id: string;
@@ -36,6 +37,15 @@ export interface Project {
   approved_at: string | null;
   last_synced_at: string | null;
   last_sync_error: string | null;
+  stars_count?: number | null;
+  open_issues_count?: number | null;
+  has_issues?: boolean | null;
+  metadata_synced_at?: string | null;
+  metadata_sync_error?: string | null;
+  merged_prs?: number;
+  contributors_count?: number;
+  owner_avatar_url?: string;
+  owner_username?: string;
 }
 export interface ProjectReview {
   id: string;
@@ -97,4 +107,117 @@ export interface ProposalInput {
   tech_stack: string[];
   help_needed: string;
   deployment_url: string;
+}
+export interface SyncHealth {
+  last_complete_sync_at: string | null;
+  last_run_at: string | null;
+  pending_projects: number;
+  failed_projects: number;
+  metadata_pending_projects: number;
+  metadata_failed_projects: number;
+}
+export interface PageResult<T> {
+  items: T[];
+  total: number;
+  page: number;
+  page_size: number;
+  technologies?: string[];
+  all_projects?: number;
+}
+export interface HomeSummary {
+  domains: Domain[];
+  settings: CampSettings;
+  mentors: Profile[];
+  stats: { approved_projects: number; merged_prs: number; available_slots: number };
+  sync: SyncHealth;
+}
+export interface Activity extends Contribution {
+  project_title: string;
+  domain_id: DomainId;
+}
+export interface LeaderboardEntry extends ContributionSummary {
+  rank: number;
+  profile_id: string;
+  display_name: string;
+  avatar_url: string;
+  global_merged_prs: number;
+  global_projects_count: number;
+}
+export interface LeaderboardResult extends PageResult<LeaderboardEntry> {
+  stats: { merged_prs: number; contributors: number; projects: number };
+  sync: SyncHealth;
+}
+export interface ProjectDetailsResult {
+  project: Project | null;
+  contributions: Activity[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+export interface ContributorResult {
+  profile: Profile | null;
+  registered: boolean;
+  summary: ContributionSummary;
+  contributions: Activity[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+export interface DashboardResult {
+  projects: Project[];
+  reviews: ProjectReview[];
+  contributions: Activity[];
+  summary: ContributionSummary;
+  total: number;
+  page: number;
+  page_size: number;
+}
+export interface ReviewResult {
+  projects: Project[];
+  domains: Domain[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+export interface SyncRun {
+  id: string;
+  started_at: string;
+  completed_at: string | null;
+  status: string;
+  projects_checked: number;
+  failed_projects: number;
+}
+export interface AuditRecord {
+  id: string;
+  actor_id: string | null;
+  actor_username?: string;
+  action: string;
+  entity_id: string | null;
+  details: Record<string, unknown>;
+  created_at: string;
+}
+export interface AdminResult {
+  projects: Project[];
+  profiles: Profile[];
+  mentor_profiles: Profile[];
+  domains: Domain[];
+  mentors: MentorAssignment[];
+  settings: CampSettings;
+  sync_runs: SyncRun[];
+  audit_logs: AuditRecord[];
+  total_profiles: number;
+  total_audit_logs: number;
+  page: number;
+  page_size: number;
+  sync: SyncHealth;
+}
+export interface ReadResults {
+  get_home_summary: HomeSummary;
+  list_projects: PageResult<Project>;
+  get_project_details: ProjectDetailsResult;
+  get_leaderboard: LeaderboardResult;
+  get_contributor: ContributorResult;
+  get_my_dashboard: DashboardResult;
+  list_review_proposals: ReviewResult;
+  get_admin_overview: AdminResult;
 }

@@ -122,6 +122,11 @@ export function initialDemo(): CampData {
     approved_at: date,
     last_synced_at: null,
     last_sync_error: null,
+    stars_count: [42, 18, 27, 9, 0, 13][index],
+    open_issues_count: [7, 4, 6, 3, 0, 5][index],
+    has_issues: true,
+    metadata_synced_at: null,
+    metadata_sync_error: null,
   }));
   const contributions: Contribution[] = Array.from({ length: 12 }, (_, index) => {
     const author = profiles[index < 6 ? 0 : index < 10 ? 1 : 2];

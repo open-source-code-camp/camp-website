@@ -1,58 +1,110 @@
+import { useEffect, useState } from 'react';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
+import { Award, Blocks, Compass, GitPullRequest, RefreshCw, Search, Trophy } from 'lucide-react';
 import { PixelItem } from '../components/PixelItem';
-import { Link, useParams } from 'react-router-dom';
-import { Award, Blocks, Clock, Compass, GitPullRequest, Trophy } from 'lucide-react';
 import { useCamp } from '../context/CampContext';
-import { Avatar, Empty, External, Loading, PageHeading } from '../components/UI';
-import { badgesFor, formatDate, rankAt, summarize } from '../lib/rules';
+import {
+  Avatar,
+  Empty,
+  External,
+  Loading,
+  PageHeading,
+  Pagination,
+  ReadError,
+  SyncStatus,
+} from '../components/UI';
+import { badgesFor, formatDate } from '../lib/rules';
+import { useCampRead } from '../lib/use-camp-read';
+import { useDebouncedSearch } from '../lib/use-debounced-search';
 
 export function Leaderboard() {
-  const { data, preview, loading } = useCamp();
-  const rows = summarize(data.contributions);
-  const synced = data.projects.map((p) => p.last_synced_at).filter((d): d is string => Boolean(d))
-    .sort().at(-1);
+  const { data: common, preview } = useCamp();
+  const [params, setParams] = useSearchParams();
+  const domain = params.get('domain') || '',
+    search = params.get('q') || '',
+    page = Math.min(100000, Math.max(1, Math.floor(Number(params.get('page')) || 1)));
+  const read = useCampRead('get_leaderboard', {
+    p_domain: domain || null,
+    p_search: search,
+    p_page: page,
+  });
+  const rows = read.data?.items || [], stats = read.data?.stats;
+  const change = (key: string, value: string) => {
+    const next = new URLSearchParams(params);
+    if (key !== 'page') next.delete('page');
+    if (value) next.set(key, value);
+    else next.delete(key);
+    setParams(next, { replace: true });
+  };
+  const [searchInput, setSearchInput] = useDebouncedSearch(
+    search,
+    preview,
+    (value) => change('q', value),
+  );
   return (
     <div className='container page'>
       <PageHeading
         eyebrow='Every block makes a difference'
         title='Look what we’re building together.'
-        description='A little recognition for the people moving open source forward. Every verified merge counts.'
+        description='A little recognition for registered camp builders. Every verified merge counts once, including work on your own project.'
       />
       <div className='community-stats'>
         <div>
           <GitPullRequest />
-          <strong>{data.contributions.length}</strong>
-          <span>merged pull requests</span>
+          <strong>{stats?.merged_prs ?? '—'}</strong>
+          <span>ranked merged pull requests</span>
         </div>
         <div>
           <Compass />
-          <strong>{rows.length}</strong>
-          <span>contributors</span>
+          <strong>{stats?.contributors ?? '—'}</strong>
+          <span>registered contributors</span>
         </div>
         <div>
           <Blocks />
-          <strong>{data.projects.filter((p) => p.status === 'approved').length}</strong>
-          <span>open-source projects</span>
+          <strong>{stats?.projects ?? '—'}</strong>
+          <span>approved projects</span>
         </div>
       </div>
       <div className='section-heading compact-heading'>
         <h2>The builders’ board</h2>
-        <span className='sync-note'>
-          <Clock size={14} />
-          {preview
-            ? 'Illustrative preview activity'
-            : synced
-            ? `Last checked ${new Date(synced).toLocaleString()}`
-            : 'Awaiting first GitHub sync'}
-        </span>
+        <button
+          className='button secondary small-button'
+          onClick={read.reload}
+          disabled={read.refreshing}
+        >
+          <RefreshCw size={15} />Refresh statistics
+        </button>
+      </div>
+      {read.data && <SyncStatus health={read.data.sync} />}
+      <div className='leaderboard-controls'>
+        <label className='search-field'>
+          <Search size={18} />
+          <input
+            aria-label='Search leaderboard by GitHub username'
+            placeholder='Find a builder by GitHub username…'
+            value={searchInput}
+            onChange={(e) => setSearchInput(e.target.value)}
+          />
+        </label>
+        <select
+          aria-label='Leaderboard domain'
+          value={domain}
+          onChange={(e) => change('domain', e.target.value)}
+        >
+          <option value=''>Whole camp</option>
+          {common.domains.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+        </select>
       </div>
       <p className='sample-note'>
-        {preview
-          ? 'Sample contributions demonstrate the board. Add a simulated merge from your preview workspace to try it.'
-          : 'GitHub checks are scheduled every 30 minutes. Individual projects can update at different times; scheduling delays may occur.'}
-        {' '}
-        This board shows activity, rather than prize eligibility or a quality score.
+        {preview ? 'These are illustrative preview contributions. ' : ''}Ranks are calculated before
+        search and pagination. Tied totals share a rank. Milestones always reflect the whole camp.
+        Contributions made before joining attach to your account when you sign in with GitHub.
       </p>
-      {loading ? <Loading /> : rows.length
+      {read.error
+        ? <ReadError message={read.error} retry={read.reload} />
+        : read.loading
+        ? <Loading />
+        : rows.length
         ? (
           <div className='table-wrap panel'>
             <table className='leaderboard-table'>
@@ -62,21 +114,20 @@ export function Leaderboard() {
                   <th>Builder</th>
                   <th>Merged PRs</th>
                   <th>Projects</th>
-                  <th>Milestones</th>
+                  <th>Camp milestones</th>
                 </tr>
               </thead>
               <tbody>
-                {rows.map((row, index) => (
+                {rows.map((row) => (
                   <tr key={row.github_id}>
                     <td>
-                      <span className={`rank rank-${rankAt(rows, index)}`}>
-                        {rankAt(rows, index) <= 3 ? <Trophy size={16} /> : null}
-                        {rankAt(rows, index)}
+                      <span className={`rank rank-${row.rank}`}>
+                        {row.rank <= 3 && <Trophy size={16} />} {row.rank}
                       </span>
                     </td>
                     <td>
                       <Link className='builder-link' to={`/contributors/${row.username}`}>
-                        <Avatar username={row.username} />
+                        <Avatar username={row.username} avatarUrl={row.avatar_url} />
                         <strong>{row.username}</strong>
                       </Link>
                     </td>
@@ -84,7 +135,11 @@ export function Leaderboard() {
                     <td>{row.projects_count}</td>
                     <td>
                       <div className='mini-badges'>
-                        {badgesFor(row).filter((b) => b.earned).map((b) => (
+                        {badgesFor({
+                          ...row,
+                          merged_prs: row.global_merged_prs,
+                          projects_count: row.global_projects_count,
+                        }).filter((b) => b.earned).map((b) => (
                           <span title={b.name} aria-label={b.name} key={b.name}>
                             <PixelItem name={b.icon} size={22} />
                           </span>
@@ -98,34 +153,57 @@ export function Leaderboard() {
           </div>
         )
         : (
-          <Empty title='A fresh world. A clean slate.'>
-            <p>Verified merged pull requests will appear after the first successful GitHub sync.</p>
+          <Empty
+            title={search ? 'No builders match that username.' : 'A fresh world. A clean slate.'}
+          >
+            <p>
+              {search
+                ? 'Try a different username or clear your search.'
+                : 'Registered builders appear after their first eligible merge and a successful GitHub sync.'}
+            </p>
             <Link to='/projects' className='button primary'>Find a project</Link>
           </Empty>
         )}
+      <Pagination
+        page={page}
+        total={read.data?.total || 0}
+        onPage={(value) => change('page', String(value))}
+      />
       <div className='panel recognition-note'>
         <Award />
         <div>
           <h3>Small steps deserve a little celebration.</h3>
           <p>
             Earn First Block with your first merged PR, Getting Crafty with five, and World Explorer
-            by contributing to three projects.
+            by contributing to three projects. This board measures activity; it does not determine
+            prize eligibility or code quality.
           </p>
         </div>
       </div>
     </div>
   );
 }
+
 export function Contributor() {
   const { username } = useParams();
-  const { data, preview, loading } = useCamp();
-  const profile = data.profiles.find((p) => p.username.toLowerCase() === username?.toLowerCase());
-  const summary = summarize(data.contributions).find((p) =>
-    p.username.toLowerCase() === username?.toLowerCase()
+  const { preview } = useCamp();
+  const [page, setPage] = useState(1);
+  useEffect(() => setPage(1), [username]);
+  const read = useCampRead(
+    'get_contributor',
+    { p_username: username, p_page: page },
+    Boolean(username),
   );
-  const name = profile?.username ?? summary?.username;
-  if (loading) return <Loading />;
-  if (!name) {
+  if (read.error) {
+    return (
+      <div className='container page'>
+        <ReadError message={read.error} retry={read.reload} />
+      </div>
+    );
+  }
+  if (read.loading) return <Loading />;
+  const profile = read.data?.profile;
+  if (!profile || !read.data) {
     return (
       <div className='container page'>
         <Empty title='This builder hasn’t joined the board yet.'>
@@ -135,21 +213,19 @@ export function Contributor() {
       </div>
     );
   }
-  const contributions = data.contributions.filter((c) =>
-    c.github_user_id === (profile?.github_id ?? summary?.github_id)
-  ).sort((a, b) => b.merged_at.localeCompare(a.merged_at));
+  const summary = read.data.summary, contributions = read.data.contributions;
   return (
     <div className='container page profile-page'>
       <Link to='/leaderboard' className='breadcrumb'>Community / Builders</Link>
       <div className='profile-heading'>
-        <Avatar username={name} size='large' />
+        <Avatar username={profile.username} avatarUrl={profile.avatar_url} size='large' />
         <div>
-          <h1>{profile?.display_name || name}</h1>
-          <p>@{name}</p>
-          <p>{profile?.bio || 'Building in the open, one contribution at a time.'}</p>
+          <h1>{profile.display_name || profile.username}</h1>
+          <p>@{profile.username}</p>
+          <p>{profile.bio || 'Building in the open, one contribution at a time.'}</p>
         </div>
         {!preview && (
-          <External href={`https://github.com/${name}`} className='button secondary'>
+          <External href={`https://github.com/${profile.username}`} className='button secondary'>
             GitHub profile
           </External>
         )}
@@ -159,15 +235,21 @@ export function Contributor() {
           This profile belongs to the local preview. Contributions shown here are illustrative.
         </div>
       )}
+      {!read.data.registered && (
+        <div className='notice'>
+          This GitHub contributor has not registered with the camp yet. Their verified history is
+          retained and will attach when they join.
+        </div>
+      )}
       <div className='community-stats'>
         <div>
           <GitPullRequest />
-          <strong>{summary?.merged_prs ?? 0}</strong>
+          <strong>{summary.merged_prs}</strong>
           <span>merged pull requests</span>
         </div>
         <div>
           <Blocks />
-          <strong>{summary?.projects_count ?? 0}</strong>
+          <strong>{summary.projects_count}</strong>
           <span>projects contributed to</span>
         </div>
       </div>
@@ -189,7 +271,7 @@ export function Contributor() {
         {contributions.length
           ? (
             <div className='activity-list'>
-              {contributions.slice(0, 30).map((c) => (
+              {contributions.map((c) => (
                 <div className='activity-item' key={c.id}>
                   <GitPullRequest size={20} />
                   <div>
@@ -197,10 +279,8 @@ export function Contributor() {
                       ? <External href={c.html_url}>{c.title}</External>
                       : <strong>{c.title}</strong>}
                     <p>
-                      <Link to={`/projects/${c.project_id}`}>
-                        {data.projects.find((p) => p.id === c.project_id)?.title || 'Camp project'}
-                      </Link>{' '}
-                      · {formatDate(c.merged_at)}
+                      <Link to={`/projects/${c.project_id}`}>{c.project_title}</Link> ·{' '}
+                      {formatDate(c.merged_at)}
                     </p>
                   </div>
                 </div>
@@ -212,6 +292,7 @@ export function Contributor() {
               <p>Find a project, make a small improvement, and open a pull request.</p>
             </Empty>
           )}
+        <Pagination page={page} total={read.data.total} onPage={setPage} />
       </section>
     </div>
   );

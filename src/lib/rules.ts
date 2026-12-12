@@ -1,6 +1,6 @@
 import type { Contribution, ContributionSummary, Project } from '../types.ts';
 
-export { parseRepository, safeExternalUrl } from '../../supabase/functions/_shared/validation.ts';
+export { parseRepository, safeExternalUrl } from '../../server/validation.mjs';
 
 export function summarize(contributions: Contribution[]): ContributionSummary[] {
   const users = new Map<number, { username: string; prs: Set<string>; projects: Set<string> }>();

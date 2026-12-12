@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { promisify } from 'node:util';
 import assert from 'node:assert/strict';
 const args = [
@@ -21,8 +21,11 @@ if (name !== 'oscc_test') {
 }
 const files = [
   'supabase/tests/bootstrap.sql',
-  'supabase/migrations/202612050001_camp.sql',
+  ...readdirSync(new URL('../supabase/migrations/', import.meta.url)).filter((name) =>
+    name.endsWith('.sql')
+  ).sort().map((name) => `supabase/migrations/${name}`),
   'supabase/tests/camp.sql',
+  'supabase/tests/read_models.sql',
 ];
 for (const file of files) {
   try {

@@ -67,3 +67,156 @@ test('a successful checkpoint overlaps six hours without preceding approval', ()
     '2026-12-04T06:00:00.000Z',
   );
 });
+
+test('open issue counts exclude PRs, deduplicate pages, and distinguish disabled trackers', async () => {
+  const { countOpenIssues } = await import('./sync-lib.mjs');
+  let calls = 0;
+  assert.equal(
+    await countOpenIssues(async (page) => {
+      calls++;
+      return page === 1
+        ? { items: [{ id: 1 }, { id: 2, pull_request: {} }], hasNext: true }
+        : { items: [{ id: 1 }, { id: 3 }], hasNext: false };
+    }),
+    2,
+  );
+  assert.equal(calls, 2);
+  assert.equal(
+    await countOpenIssues(async () => {
+      throw new Error('Must not fetch');
+    }, false),
+    null,
+  );
+  assert.equal(await countOpenIssues(async () => ({ items: [], hasNext: false })), 0);
+  await assert.rejects(
+    countOpenIssues(async (page) => {
+      if (page === 2) throw new Error('Rate limited');
+      return { items: [{ id: 1 }], hasNext: true };
+    }),
+    /Rate limited/,
+  );
+  await assert.rejects(
+    countOpenIssues(async () => ({ items: [{ id: 1 }], hasNext: true }), true, 1),
+    /snapshot is retained/,
+  );
+});
+
+test('metadata failures leave their snapshot intact while PR checkpoint can advance', async () => {
+  const { syncRepository } = await import('./repository-sync.mjs');
+  let savedMetadata = false, checkpoint = false, rows = [], errors = [];
+  const ok = await syncRepository({
+    project: { ...project, github_owner_id: 7 },
+    settings,
+    started: settings.starts_at,
+    github: async (path) => {
+      if (path.startsWith('/repositories/')) {
+        return {
+          body: {
+            id: 123,
+            private: false,
+            owner: { id: 7, type: 'User', login: 'owner' },
+            name: 'project',
+            stargazers_count: 12,
+            has_issues: true,
+          },
+        };
+      }
+      if (path.includes('/issues')) throw new Error('Rate limited');
+      return { body: [pull], hasNext: false };
+    },
+    saveMetadata: async () => {
+      savedMetadata = true;
+    },
+    saveContributions: async (value) => {
+      rows.push(...value);
+    },
+    complete: async () => {
+      checkpoint = true;
+      return true;
+    },
+    recordError: async (value) => {
+      errors.push(value);
+    },
+  });
+  assert.equal(ok, false);
+  assert.equal(savedMetadata, false);
+  assert.equal(checkpoint, true);
+  assert.equal(rows.length, 1);
+  assert.deepEqual(errors, [{ metadata_sync_error: 'Rate limited' }]);
+});
+
+test('PR failures do not discard a good metadata snapshot or advance the checkpoint', async () => {
+  const { syncRepository } = await import('./repository-sync.mjs');
+  let snapshot, checkpoint = false, errors = [];
+  const ok = await syncRepository({
+    project: { ...project, github_owner_id: 7 },
+    settings,
+    started: settings.starts_at,
+    github: async (path) => {
+      if (path.startsWith('/repositories/')) {
+        return {
+          body: {
+            id: 123,
+            private: false,
+            owner: { id: 7, type: 'User', login: 'owner' },
+            name: 'project',
+            stargazers_count: 0,
+            has_issues: false,
+          },
+        };
+      }
+      throw new Error('PR page unavailable');
+    },
+    saveMetadata: async (repository, issues) => {
+      snapshot = [repository.stargazers_count, issues];
+    },
+    saveContributions: async () => {},
+    complete: async () => {
+      checkpoint = true;
+      return true;
+    },
+    recordError: async (value) => {
+      errors.push(value);
+    },
+  });
+  assert.equal(ok, false);
+  assert.deepEqual(snapshot, [0, null]);
+  assert.equal(checkpoint, false);
+  assert.deepEqual(errors, [{ last_sync_error: 'PR page unavailable' }]);
+});
+
+test('changed repository ownership prevents both sync stages', async () => {
+  const { syncRepository } = await import('./repository-sync.mjs');
+  let requests = 0, errors;
+  const unexpected = async () => {
+    throw new Error('Must not save');
+  };
+  assert.equal(
+    await syncRepository({
+      project: { ...project, github_owner_id: 7 },
+      settings,
+      started: settings.starts_at,
+      github: async () => {
+        requests++;
+        return { body: { id: 123, private: false, owner: { id: 8, type: 'User' } } };
+      },
+      saveMetadata: unexpected,
+      saveContributions: unexpected,
+      complete: unexpected,
+      recordError: async (value) => {
+        errors = value;
+      },
+    }),
+    false,
+  );
+  assert.equal(requests, 1);
+  assert.match(errors.last_sync_error, /ownership/);
+  assert.equal(errors.last_sync_error, errors.metadata_sync_error);
+});
+
+test('an empty intermediate page cannot silently advance a PR checkpoint', async () => {
+  await assert.rejects(
+    fetchUpdatedPulls(async () => ({ items: [], hasNext: true }), settings.starts_at),
+    /pagination was incomplete/,
+  );
+});

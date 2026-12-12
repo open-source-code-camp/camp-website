@@ -1,0 +1,103 @@
+import { describe, expect, it } from 'vitest';
+import { initialDemo } from './demo';
+import { previewRead } from './preview-reads';
+import type { Contribution } from '../types';
+
+describe('preview mirrors camp read contracts', () => {
+  function fixture() {
+    const data = initialDemo();
+    const [a, b, c] = data.profiles;
+    const web = data.projects.find((p) => p.domain_id === 'web-dev')!,
+      game = data.projects.find((p) => p.domain_id === 'game-dev')!;
+    data.contributions = [];
+    const add = (id: number, login: string, project = web) =>
+      data.contributions.push(
+        {
+          id: String(data.contributions.length),
+          project_id: project.id,
+          github_repo_id: project.github_repo_id,
+          pr_number: data.contributions.length + 1,
+          github_user_id: id,
+          author_login: login,
+          author_avatar: '',
+          title: 'Merge',
+          html_url: '',
+          merged_at: '2026-12-03T00:00:00Z',
+        } satisfies Contribution,
+      );
+    add(a.github_id, a.username);
+    add(a.github_id, a.username);
+    add(b.github_id, b.username);
+    add(b.github_id, b.username);
+    add(c.github_id, c.username);
+    add(c.github_id, c.username, game);
+    add(9999, 'not-registered');
+    add(9999, 'not-registered');
+    add(9999, 'not-registered');
+    add(data.profiles[3].github_id, 'automation[bot]');
+    return { data, a, b, c, web, game, add };
+  }
+  it('ranks registered contributors before search and pagination with shared tie ranks', () => {
+    const { data, c } = fixture();
+    const result = previewRead(
+      'get_leaderboard',
+      { p_domain: 'web-dev' },
+      data,
+      null,
+      'participant',
+    );
+    expect(result.items.map((row) => row.rank)).toEqual([1, 1, 3]);
+    expect(result.total).toBe(3);
+    const searched = previewRead(
+      'get_leaderboard',
+      { p_domain: 'web-dev', p_search: c.username, p_page_size: 1 },
+      data,
+      null,
+      'participant',
+    );
+    expect(searched.items[0].rank).toBe(3);
+    expect(searched.items[0].global_projects_count).toBe(2);
+    expect(searched.items[0].global_merged_prs).toBe(2);
+    expect(
+      previewRead(
+        'get_leaderboard',
+        { p_domain: 'web-dev', p_page: 2, p_page_size: 1 },
+        data,
+        null,
+        'participant',
+      ).items[0],
+    ).toEqual(result.items[1]);
+  });
+  it('attaches pre-registration history by numeric GitHub ID and keeps own-project credit', () => {
+    const { data, a, add } = fixture();
+    const owned = data.projects.find((p) => p.owner_id === a.id)!;
+    add(a.github_id, 'previous-name', owned);
+    a.username = 'renamed';
+    expect(
+      previewRead('get_contributor', { p_username: 'renamed' }, data, null, 'participant').summary
+        .merged_prs,
+    ).toBe(3);
+    expect(
+      previewRead('get_contributor', { p_username: 'not-registered' }, data, null, 'participant')
+        .registered,
+    ).toBe(false);
+    data.profiles.push({ ...a, id: 'new-account', github_id: 9999, username: 'joined-later' });
+    expect(
+      previewRead('get_leaderboard', {}, data, null, 'participant').items.some((row) =>
+        row.username === 'joined-later' && row.merged_prs === 3
+      ),
+    ).toBe(true);
+  });
+  it('excludes pending projects and merges outside approval/camp dates', () => {
+    const { data, web } = fixture();
+    data.settings.ends_at = '2026-12-02T00:00:00Z';
+    expect(previewRead('get_home_summary', {}, data, null, 'participant').stats.merged_prs).toBe(0);
+    data.settings.ends_at = null;
+    web.status = 'pending';
+    expect(
+      previewRead('get_project_details', { p_project: web.id }, data, null, 'participant').project,
+    ).toBeNull();
+    expect(previewRead('get_leaderboard', { p_domain: 'web-dev' }, data, null, 'participant').total)
+      .toBe(0);
+  });
+});

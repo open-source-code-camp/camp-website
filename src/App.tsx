@@ -9,6 +9,7 @@ import { Contributor, Leaderboard } from './pages/Community';
 import { Guide } from './pages/Guide';
 import { Admin, Dashboard, Review } from './pages/Workspace';
 import { AuthCallback } from './pages/Auth';
+import { configurationError } from './lib/supabase';
 
 class ErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
   state = { failed: false };
@@ -35,6 +36,19 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean
   }
 }
 export default function App() {
+  if (configurationError) {
+    return (
+      <div className='container page'>
+        <div className='panel'>
+          <h1>Camp configuration needs attention.</h1>
+          <p role='alert'>{configurationError}</p>
+          <p>
+            Live mode never falls back to sample data. Configure the project and rebuild the app.
+          </p>
+        </div>
+      </div>
+    );
+  }
   return (
     <ErrorBoundary>
       <BrowserRouter>
