@@ -6,7 +6,7 @@ GitHub sign-in, proposal review, contribution tracking, and optional Starter Que
 The week-one implementation uses React + Vite + TypeScript + Tailwind, a Node.js
 caching and API server (`server/`), Supabase Auth/PostgreSQL, and a scheduled
 GitHub Actions contribution sync. The existing domain placeholder directories are retained;
-participant code stays in participants’ personal GitHub repositories.
+participant code stays in participants’ personal GitHub repositories...
 
 ## Run locally
 
