@@ -363,4 +363,27 @@ describe('camp preview workflows', () => {
     const boardTable = screen.getByRole('table');
     expect(within(boardTable).queryByRole('link', { name: /camp-mentor/ })).toBeNull();
   });
+  it('shows a Setup repo tab in Mentor workspace with step-by-step instructions and snippets', async () => {
+    window.history.replaceState({}, '', '/dashboard');
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: 'Explore preview workspace' }));
+    fireEvent.change(screen.getByRole('combobox', { name: 'View as' }), {
+      target: { value: 'mentor' },
+    });
+
+    const setupTab = screen.getByRole('tab', { name: 'Setup repo' });
+    fireEvent.click(setupTab);
+
+    expect(screen.getByRole('heading', { name: 'Setup personal repo auto-labeling' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: /Step 1 .* Create allowed labels on your repo/ })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: /Step 2 .* Add \.github\/workflows\/auto-label\.yml/ })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: /Step 3 .* Add \.github\/PULL_REQUEST_TEMPLATE\.md/ })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: /Step 4 .* Allow pull_request_target in Actions Policies/ })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Copy workflow YAML' }));
+    expect(screen.getByRole('button', { name: 'Copied workflow' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Repositories & PRs' }));
+    expect(screen.getByRole('heading', { name: 'Repositories you mentor' })).toBeTruthy();
+  });
 });

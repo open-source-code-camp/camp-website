@@ -1,6 +1,11 @@
 import type { Contribution, ContributionSummary, Project } from '../types.ts';
 
 export { parseRepository, safeExternalUrl } from '../../server/validation.mjs';
+export {
+  buildGitHubNewFileUrl,
+  MENTOR_AUTO_LABEL_WORKFLOW_CONTENT,
+  MENTOR_PR_TEMPLATE_CONTENT,
+} from '../../server/auto-label.mjs';
 
 export function summarize(contributions: Contribution[]): ContributionSummary[] {
   const users = new Map<

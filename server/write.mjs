@@ -846,16 +846,24 @@ export async function handleCampWrite({
       let workflowsUpdated = 0;
       const warnings = [];
       if (config.githubOrgToken) {
-        const slotQuery = domainId
-          ? `domain_slots?select=repo_owner,repo_name&status=eq.open&domain_id=eq.${encodeURIComponent(domainId)}`
-          : 'domain_slots?select=repo_owner,repo_name&status=eq.open';
-        const remainingOpen = await service.rest(slotQuery).catch(() => []);
-        for (const s of Array.isArray(remainingOpen) ? remainingOpen : []) {
+        const domainFilterClause = domainId
+          ? `&domain_id=eq.${encodeURIComponent(domainId)}`
+          : '';
+        const [remainingOpen, bookedSlots] = await Promise.all([
+          service.rest(`domain_slots?select=repo_owner,repo_name&status=eq.open${domainFilterClause}`).catch(() => []),
+          service.rest(`domain_slots?select=repo_owner,repo_name&status=eq.booked${domainFilterClause}`).catch(() => []),
+        ]);
+        const syncList = [
+          ...(Array.isArray(remainingOpen) ? remainingOpen : []).map((s) => ({ ...s, template: true })),
+          ...(Array.isArray(bookedSlots) ? bookedSlots : []).map((s) => ({ ...s, template: false })),
+        ];
+        for (const s of syncList) {
           const synced = await ensureSlotRepoFiles({
             org: s.repo_owner,
             repoName: s.repo_name,
             token: config.githubOrgToken,
             overwrite: true,
+            template: s.template,
             fetchImpl,
             signal,
           }).catch(() => ({ templateSynced: false, workflowSynced: false, warning: '' }));

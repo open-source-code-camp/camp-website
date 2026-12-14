@@ -1,7 +1,22 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import {
+  AUTO_LABEL_WORKFLOW_CONTENT,
+  hasGitHubSlotLabel,
+  hasSlotAllocationLabel,
+  parseProposalFromPull,
+  SLOT_ALLOCATION_LABEL,
+  SLOT_PR_TEMPLATE_CONTENT,
+} from './auto-label.mjs';
 import { safeExternalUrl } from './validation.mjs';
 
-export const SLOT_ALLOCATION_LABEL = 'slot-allocation';
+export {
+  AUTO_LABEL_WORKFLOW_CONTENT,
+  hasGitHubSlotLabel,
+  hasSlotAllocationLabel,
+  parseProposalFromPull,
+  SLOT_ALLOCATION_LABEL,
+  SLOT_PR_TEMPLATE_CONTENT,
+};
 
 export class GitHubOrgError extends Error {
   constructor(status, message, code = '') {
@@ -31,116 +46,6 @@ async function fetchGitHubWithPublicFallback({
     if (publicRes && publicRes.ok) return publicRes;
   }
   return res;
-}
-
-export const SLOT_PR_TEMPLATE_CONTENT = [
-  '## Pull Request Type',
-  '',
-  '- [ ] `slot-allocation` — Claim this slot and become maintainer (change `[ ]` to `[x]` to mark this PR as a slot proposal)',
-  '',
-  '## Slot Allocation Proposal (Fill out when claiming a slot)',
-  '',
-  'Thumbnail: https://',
-  'Tech: TypeScript, React',
-  'Help needed: Describe where contributors can help',
-  '',
-  'Describe what you are building (at least 40 characters).',
-].join('\n');
-
-export const AUTO_LABEL_WORKFLOW_CONTENT = [
-  'name: Auto-label Slot Allocation PR',
-  '',
-  'on:',
-  '  pull_request_target:',
-  '    types: [opened, edited, reopened]',
-  '',
-  'permissions:',
-  '  contents: read',
-  '  pull-requests: write',
-  '',
-  'jobs:',
-  '  label:',
-  '    runs-on: ubuntu-latest',
-  '    steps:',
-  '      - uses: actions/github-script@v7',
-  '        with:',
-  '          script: |',
-  "            const pr = context.payload.pull_request;",
-  "            const title = pr.title || '';",
-  "            const body = pr.body || '';",
-  '',
-  '            const wantsSlotLabel =',
-  '              /^\\[slot[- ]allocation\\]/i.test(title.trim()) ||',
-  '              /^[\\t ]*-\\s*\\[x\\]\\s*.*slot[- ]allocation/im.test(body) ||',
-  '              /^[\\t ]*(?:label|type|category)\\s*:\\s*slot[- ]allocation\\b/im.test(body);',
-  '',
-  '            if (!wantsSlotLabel) {',
-  "              core.info('PR did not declare slot-allocation; skipping label.');",
-  '              return;',
-  '            }',
-  '',
-  '            await github.rest.issues.addLabels({',
-  '              owner: context.repo.owner,',
-  '              repo: context.repo.repo,',
-  '              issue_number: pr.number,',
-  "              labels: ['slot-allocation'],",
-  '            });',
-].join('\n') + '\n';
-
-export function hasGitHubSlotLabel(pull) {
-  const labels = Array.isArray(pull?.labels) ? pull.labels : [];
-  return labels.some((label) => {
-    const name = String(typeof label === 'string' ? label : label?.name || '')
-      .trim()
-      .toLowerCase();
-    return name === SLOT_ALLOCATION_LABEL || name === 'slot allocation';
-  });
-}
-
-export function hasSlotAllocationLabel(pull) {
-  if (hasGitHubSlotLabel(pull)) return true;
-  const title = String(pull?.title || '').trim();
-  if (/^\[slot[- ]allocation\]/i.test(title)) return true;
-  const body = String(pull?.body || '');
-  return (
-    /^[\t ]*-\s*\[x\]\s*.*slot[- ]allocation/im.test(body) ||
-    /^[\t ]*(?:label|type|category)\s*:\s*slot[- ]allocation\b/im.test(body)
-  );
-}
-
-export function parseProposalFromPull(pull, fallbackRepoName = '') {
-  const rawTitle = String(pull?.title || fallbackRepoName || 'Camp Project')
-    .replace(/^\[slot[^\]]*\]\s*/i, '')
-    .trim();
-  const body = String(pull?.body || '').trim();
-  const thumbMatch = body.match(/^(?:thumbnail(?:_url)?|image)\s*:\s*(https:\/\/\S+)/im);
-  const thumbnailUrl = thumbMatch ? safeExternalUrl(thumbMatch[1].trim()) || '' : '';
-  const techMatch = body.match(/^(?:tech(?:_stack)?|technologies)\s*:\s*(.+)$/im);
-  const techStack = techMatch
-    ? [...new Set(techMatch[1].split(',').map((s) => s.trim()).filter(Boolean))].slice(0, 10)
-    : [];
-  const helpMatch = body.match(/^(?:help(?:_needed)?|contributions?)\s*:\s*(.+)$/im);
-  const helpNeeded = helpMatch
-    ? helpMatch[1].trim().slice(0, 1000)
-    : 'Explore open issues and open a pull request on GitHub.';
-
-  const cleanedBody = body
-    .replace(/^##\s*(?:Pull Request Type|Slot Allocation Proposal).*$/gim, '')
-    .replace(/^[\t ]*-\s*\[[ xX]?\]\s*.*slot[- ]allocation.*$/gim, '')
-    .replace(/^[\t ]*(?:label|type|category)\s*:\s*.*$/gim, '')
-    .replace(/^(?:thumbnail(?:_url)?|image|tech(?:_stack)?|technologies|help(?:_needed)?|contributions?)\s*:.*$/gim, '')
-    .replace(/^Describe what you are building \(at least 40 characters\)\.$/gim, '')
-    .trim();
-
-  return {
-    title: (rawTitle || fallbackRepoName).slice(0, 100),
-    description: cleanedBody.length >= 40
-      ? cleanedBody.slice(0, 3000)
-      : `Maintained camp project booked via slot allocation PR #${pull?.number || 1}.`,
-    tech_stack: techStack,
-    help_needed: helpNeeded,
-    thumbnail_url: thumbnailUrl,
-  };
 }
 
 function ghHeaders(token) {
@@ -218,44 +123,48 @@ export async function ensureSlotRepoFiles({
   repoName,
   token,
   overwrite = false,
+  template = true,
   fetchImpl = globalThis.fetch,
   signal,
 }) {
   if (!token || !org || !repoName) {
     return { templateSynced: false, workflowSynced: false, warning: '' };
   }
-  // Ensure the slot-allocation label exists (ignore 422 if already created).
-  await fetchImpl(
-    `https://api.github.com/repos/${encodeURIComponent(org)}/${encodeURIComponent(repoName)}/labels`,
-    {
-      method: 'POST',
-      headers: { ...ghHeaders(token), 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        name: SLOT_ALLOCATION_LABEL,
-        color: '1f883d',
-        description: 'Proposal PR competing to book this camp slot and become maintainer',
-      }),
-      signal: signal ?? AbortSignal.timeout(10_000),
-    },
-  ).catch(() => {});
+  let templateRes = { ok: false };
+  if (template) {
+    // Ensure the slot-allocation label exists (ignore 422 if already created).
+    await fetchImpl(
+      `https://api.github.com/repos/${encodeURIComponent(org)}/${encodeURIComponent(repoName)}/labels`,
+      {
+        method: 'POST',
+        headers: { ...ghHeaders(token), 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: SLOT_ALLOCATION_LABEL,
+          color: '1f883d',
+          description: 'Proposal PR competing to book this camp slot and become maintainer',
+        }),
+        signal: signal ?? AbortSignal.timeout(10_000),
+      },
+    ).catch(() => {});
 
-  const templateRes = await upsertRepoFile({
-    org,
-    repoName,
-    path: '.github/PULL_REQUEST_TEMPLATE.md',
-    message: 'Update slot allocation pull request template',
-    textContent: SLOT_PR_TEMPLATE_CONTENT,
-    token,
-    overwrite,
-    fetchImpl,
-    signal,
-  });
+    templateRes = await upsertRepoFile({
+      org,
+      repoName,
+      path: '.github/PULL_REQUEST_TEMPLATE.md',
+      message: 'Update slot allocation pull request template',
+      textContent: SLOT_PR_TEMPLATE_CONTENT,
+      token,
+      overwrite,
+      fetchImpl,
+      signal,
+    });
+  }
 
   const workflowRes = await upsertRepoFile({
     org,
     repoName,
     path: '.github/workflows/auto-label-slot.yml',
-    message: 'Add auto-label workflow for slot-allocation PRs',
+    message: 'Update dynamic auto-label workflow for PRs',
     textContent: AUTO_LABEL_WORKFLOW_CONTENT,
     token,
     overwrite,
@@ -264,7 +173,7 @@ export async function ensureSlotRepoFiles({
   });
 
   return {
-    templateSynced: templateRes.ok,
+    templateSynced: Boolean(templateRes.ok),
     workflowSynced: workflowRes.ok,
     warning: !workflowRes.ok
       ? `Add "Workflows: Read and write" permission to GITHUB_ORG_TOKEN to auto-push .github/workflows/auto-label-slot.yml (${workflowRes.error}). Fork PRs checking [x] slot-allocation still work inside OSCC.`

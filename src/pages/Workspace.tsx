@@ -1,5 +1,6 @@
 import { PixelItem } from '../components/PixelItem';
 import { ContributionHeatmap, type HeatmapSeries } from '../components/ContributionHeatmap';
+import { MentorRepoSetupPanel } from '../components/MentorRepoSetupPanel';
 import { type FormEvent, useEffect, useState } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
@@ -1015,6 +1016,8 @@ export function Dashboard() {
   const [reviewDomain, setReviewDomain] = useState('all');
   const [reviewPage, setReviewPage] = useState(1);
   const [slotBusyKey, setSlotBusyKey] = useState('');
+  const [mentorTab, setMentorTab] = useState<'overview' | 'setup'>('overview');
+  const [setupRepoId, setSetupRepoId] = useState('');
 
   useEffect(() => {
     const params = new URLSearchParams(location.search);
@@ -1267,8 +1270,48 @@ export function Dashboard() {
           </button>
         </PageHeading>
 
-        <MentorAccessPanel assignments={mentorAssignments} preview={preview} />
-        <ContributionHeatmap series={heatmapSeries} />
+        <div className='mentor-subtabs-bar'>
+          <div className='view-toggle' role='tablist' aria-label='Mentor workspace tabs'>
+            <button
+              type='button'
+              role='tab'
+              className={mentorTab === 'overview' ? 'active' : ''}
+              aria-selected={mentorTab === 'overview'}
+              onClick={() => setMentorTab('overview')}
+            >
+              Repositories & PRs
+            </button>
+            <button
+              type='button'
+              role='tab'
+              className={mentorTab === 'setup' ? 'active' : ''}
+              aria-selected={mentorTab === 'setup'}
+              onClick={() => setMentorTab('setup')}
+            >
+              Setup repo
+            </button>
+          </div>
+          <span className='sync-note'>
+            {mentorTab === 'setup'
+              ? 'Configure dynamic per-repo PR labeling on your personal GitHub repository.'
+              : 'Track your domain slots, linked personal repos, open PRs, and reviews.'}
+          </span>
+        </div>
+
+        {mentorTab === 'setup'
+          ? (
+            <MentorRepoSetupPanel
+              personalRepos={personalMentorRepos}
+              selectedRepoId={setupRepoId}
+              onSelectRepoId={setSetupRepoId}
+              onOpenLinkRepo={() => setMentorFormOpen(true)}
+              preview={preview}
+            />
+          )
+          : (
+            <>
+              <MentorAccessPanel assignments={mentorAssignments} preview={preview} />
+              <ContributionHeatmap series={heatmapSeries} />
 
         <div className='mentor-repos-grid'>
           <section className='panel'>
@@ -1375,6 +1418,16 @@ export function Dashboard() {
                         <Link to={`/projects/${project.id}`} className='button secondary small-button'>
                           View project
                         </Link>
+                        <button
+                          type='button'
+                          className='button secondary small-button'
+                          onClick={() => {
+                            setSetupRepoId(project.id);
+                            setMentorTab('setup');
+                          }}
+                        >
+                          Setup repo
+                        </button>
                         <button className='text-link' onClick={() => setEditing(project)}>
                           Edit details
                         </button>
@@ -1459,6 +1512,8 @@ export function Dashboard() {
             <Pagination page={reviewPage} total={mentorReviewRead.data.total} onPage={setReviewPage} />
           )}
         </section>
+            </>
+          )}
 
         {mentorFormOpen && (
           <Modal

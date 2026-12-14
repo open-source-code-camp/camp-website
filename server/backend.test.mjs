@@ -5,6 +5,7 @@ import { createCache } from './cache.mjs';
 import { filterLeaderboardCatalog, filterProjectCatalog } from './filter.mjs';
 import { createCampHandler } from './handler.mjs';
 import {
+  AUTO_LABEL_WORKFLOW_CONTENT,
   ensureDomainMentorTeam,
   ensureSlotRepoFiles,
   hasSlotAllocationLabel,
@@ -12,6 +13,11 @@ import {
   SLOT_PR_TEMPLATE_CONTENT,
   teamSlugForDomain,
 } from './github-org.mjs';
+import {
+  buildGitHubNewFileUrl,
+  MENTOR_AUTO_LABEL_WORKFLOW_CONTENT,
+  MENTOR_PR_TEMPLATE_CONTENT,
+} from './auto-label.mjs';
 
 test('cache supports TTL, stale-while-revalidate, singleflight, and generation-safe invalidation', async () => {
   let time = 1000;
@@ -1720,5 +1726,186 @@ test('fork slot-allocation checkbox/title auto-recognizes proposals, labels via 
   const body = await res.json();
   assert.equal(body.labeled_slot_pr, 14);
   assert.deepEqual(addedLabels[0].labels, ['slot-allocation']);
+});
+
+test('dynamic workflow script filters against repo labels, strips comments/headings, and sync_slots preserves booked templates', async () => {
+  // Multi-label directive and comment-safe recognition in hasSlotAllocationLabel & parseProposalFromPull
+  assert.equal(
+    hasSlotAllocationLabel({
+      title: '[frontend] App proposal',
+      body: '<!-- Labels: slot-allocation -->\nLabels: bug, challenge-1',
+      labels: [],
+    }),
+    false,
+  );
+  assert.equal(
+    hasSlotAllocationLabel({
+      title: 'My proposal',
+      body: 'Labels: bug, slot-allocation',
+      labels: [],
+    }),
+    true,
+  );
+  const parsed = parseProposalFromPull(
+    {
+      number: 8,
+      title: '[slot-allocation] [frontend] Neural Notes',
+      body: `${SLOT_PR_TEMPLATE_CONTENT.replace('- [ ] `slot-allocation`', '- [x] `slot-allocation`').replace('Labels:', 'Labels: challenge-1')}\n\nA collaborative markdown and citation workspace for engineering teams.`,
+    },
+    'ai-ml-slot-1',
+  );
+  assert.equal(parsed.title, 'Neural Notes');
+  assert.equal(parsed.description.includes('Labels'), false);
+  assert.equal(parsed.description.includes('List comma-separated'), false);
+
+  // Extract the embedded github-script from AUTO_LABEL_WORKFLOW_CONTENT and execute it against mock GitHub APIs
+  const scriptMatch = AUTO_LABEL_WORKFLOW_CONTENT.match(/script:\s*\|\n([\s\S]+)$/);
+  assert.ok(scriptMatch);
+  const scriptBody = scriptMatch[1]
+    .split('\n')
+    .map((line) => (line.startsWith('            ') ? line.slice(12) : line))
+    .join('\n');
+  const runWorkflowScript = new Function(
+    'context',
+    'github',
+    'core',
+    `return (async () => {\n${scriptBody}\n})();`,
+  );
+
+  const infoLogs = [];
+  const appliedBatches = [];
+  const repoLabels = [
+    { name: 'slot-allocation' },
+    { name: 'Bug' },
+    { name: 'challenge-1' },
+    { name: 'frontend' },
+    { name: 'good first issue' },
+  ];
+  const makeMockGitHub = () => ({
+    paginate: async (fn, params) => fn(params),
+    rest: {
+      issues: {
+        listLabelsForRepo: async () => repoLabels,
+        addLabels: async (args) => {
+          appliedBatches.push(args);
+        },
+      },
+    },
+  });
+  const core = { info: (msg) => infoLogs.push(msg) };
+
+  // Unedited PR template (even with HTML comment containing "Labels: bug, challenge-1") adds nothing
+  await runWorkflowScript(
+    {
+      repo: { owner: 'open-source-code-camp', repo: 'ai-ml-slot-2' },
+      payload: { pull_request: { number: 20, title: 'Docs fix', body: SLOT_PR_TEMPLATE_CONTENT, labels: [] } },
+    },
+    makeMockGitHub(),
+    core,
+  );
+  assert.equal(appliedBatches.length, 0);
+
+  // Contributor requests existing repo labels (mixed case + checkbox + title tag) and non-existent spam label
+  await runWorkflowScript(
+    {
+      repo: { owner: 'open-source-code-camp', repo: 'ai-ml-slot-2' },
+      payload: {
+        pull_request: {
+          number: 21,
+          title: '[frontend] [nonexistent] Add dark theme',
+          body: '- [x] good first issue — starter fix\nLabels: bug, Challenge-1, fake-spam-label',
+          labels: [{ name: 'frontend' }],
+        },
+      },
+    },
+    makeMockGitHub(),
+    core,
+  );
+  assert.equal(appliedBatches.length, 1);
+  assert.deepEqual(appliedBatches[0].labels.sort(), ['Bug', 'challenge-1', 'good first issue']);
+
+  // Mentor setup URL & templates generate valid pre-filled GitHub links without slot-allocation prompt
+  assert.equal(MENTOR_PR_TEMPLATE_CONTENT.includes('slot-allocation'), false);
+  assert.equal(MENTOR_AUTO_LABEL_WORKFLOW_CONTENT.includes('listLabelsForRepo'), true);
+  const newUrl = buildGitHubNewFileUrl({
+    owner: 'camp-mentor',
+    repo: 'mentor-studio',
+    branch: 'main',
+    filename: '.github/workflows/auto-label.yml',
+    value: MENTOR_AUTO_LABEL_WORKFLOW_CONTENT,
+  });
+  assert.equal(newUrl.startsWith('https://github.com/camp-mentor/mentor-studio/new/main?'), true);
+
+  // sync_slots updates both template+workflow for open slots and workflow-only for booked slots
+  const pushedPaths = [];
+  const handler = createCampHandler({
+    env: {
+      SUPABASE_URL: 'https://example.supabase.co',
+      SUPABASE_ANON_KEY: 'anon-key',
+      SUPABASE_SERVICE_ROLE_KEY: 'service-role-key',
+      GITHUB_ORG: 'open-source-code-camp',
+      GITHUB_ORG_TOKEN: 'gh-org-token',
+    },
+    fetchImpl: async (input, init = {}) => {
+      const url = String(input);
+      if (url.endsWith('/auth/v1/user')) {
+        return new Response(
+          JSON.stringify({ id: '11111111-1111-4111-8111-111111111111', identities: [{ provider: 'github', identity_data: { sub: '2001' } }] }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/rest/v1/profiles?select=github_id,username')) {
+        return new Response(JSON.stringify([{ github_id: 2001, username: 'camp-mentor' }]), { status: 200 });
+      }
+      if (url.endsWith('/rest/v1/rpc/check_api_rate_limit')) {
+        return new Response('null', { status: 200 });
+      }
+      if (url.includes('/rest/v1/domain_slots?select=*&status=eq.open')) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url.includes('/rest/v1/domain_slots?select=repo_owner,repo_name&status=eq.open')) {
+        return new Response(
+          JSON.stringify([{ repo_owner: 'open-source-code-camp', repo_name: 'web-dev-slot-1' }]),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/rest/v1/domain_slots?select=repo_owner,repo_name&status=eq.booked')) {
+        return new Response(
+          JSON.stringify([{ repo_owner: 'open-source-code-camp', repo_name: 'web-dev-slot-2' }]),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/labels')) {
+        pushedPaths.push({ url, method: init.method || 'POST' });
+        return new Response('{}', { status: 201 });
+      }
+      if (url.includes('/contents/.github/')) {
+        if ((init.method || 'GET') === 'GET') return new Response('{}', { status: 404 });
+        pushedPaths.push({ url, method: init.method });
+        return new Response('{}', { status: 201 });
+      }
+      return new Response('{}', { status: 500 });
+    },
+  });
+
+  const syncRes = await handler(
+    new Request('https://camp.example/api/camp/write', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'sync_slots' }),
+    }),
+  );
+  assert.equal(syncRes.status, 200);
+  const syncBody = await syncRes.json();
+  assert.equal(syncBody.templates_updated, 1);
+  assert.equal(syncBody.workflows_updated, 2);
+  assert.equal(
+    pushedPaths.some((p) => p.url.includes('web-dev-slot-2/contents/.github/PULL_REQUEST_TEMPLATE.md')),
+    false,
+  );
+  assert.equal(
+    pushedPaths.some((p) => p.url.includes('web-dev-slot-2/contents/.github/workflows/auto-label-slot.yml')),
+    true,
+  );
 });
 
