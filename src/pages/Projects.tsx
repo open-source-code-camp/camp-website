@@ -4,6 +4,7 @@ import {
   BookOpen,
   CheckCircle2,
   Filter,
+  GitCommitHorizontal,
   Github,
   GitPullRequest,
   Globe,
@@ -28,7 +29,7 @@ import {
   ReadError,
   Status,
 } from '../components/UI';
-import { formatDate, safeExternalUrl } from '../lib/rules';
+import { formatDate, resolveDisplayProject, safeExternalUrl } from '../lib/rules';
 import { useCampRead } from '../lib/use-camp-read';
 import { useDebouncedSearch } from '../lib/use-debounced-search';
 
@@ -223,6 +224,8 @@ export function ProjectDetails() {
   }
   const domain = data.domains.find((d) => d.id === project.domain_id)!;
   const contributions = read.data?.contributions || [];
+  const commits = read.data?.commits || [];
+  const display = resolveDisplayProject(project);
   const canScoreProject = Boolean(
     user && (
       role === 'admin' ||
@@ -248,7 +251,8 @@ export function ProjectDetails() {
               ? ` · Slot #${project.slot_number}`
               : ''}
           </span>
-          <h1>{project.title}</h1>
+          <h1>{display.title}</h1>
+          <span className='repo-reference'>{project.repo_owner}/{project.repo_name}</span>
           <div className='owner-line'>
             <Avatar
               username={project.owner_username || project.repo_owner}
@@ -303,7 +307,7 @@ export function ProjectDetails() {
         <div>
           <section className='panel detail-description'>
             <h2>What we’re building</h2>
-            <p>{project.description}</p>
+            <p>{display.description}</p>
             <h3>Bring your curiosity. Here’s where you can help.</h3>
             <p>
               {project.help_needed ||
@@ -369,6 +373,41 @@ export function ProjectDetails() {
                 </Empty>
               )}
             <Pagination page={page} total={read.data?.total || 0} onPage={setPage} />
+          </section>
+          <section className='panel'>
+            <div className='panel-title'>
+              <h2>Recent commits</h2>
+              <GitCommitHorizontal size={20} />
+            </div>
+            {commits.length
+              ? (
+                <div className='activity-list'>
+                  {commits.map((commit) => (
+                    <div className='activity-item' key={commit.sha}>
+                      <GitCommitHorizontal size={18} />
+                      <div className='activity-item-body'>
+                        <div className='activity-item-head'>
+                          {!preview && commit.html_url
+                            ? <External href={commit.html_url}>{commit.message}</External>
+                            : <strong>{commit.message}</strong>}
+                          <code className='commit-sha'>{commit.short_sha}</code>
+                        </div>
+                        <p>
+                          {commit.author_login
+                            ? <Link to={`/contributors/${commit.author_login}`}>@{commit.author_login}</Link>
+                            : <span>{commit.author_name}</span>}
+                          {commit.committed_at ? ` · ${formatDate(commit.committed_at)}` : ''}
+                        </p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )
+              : (
+                <Empty title='No recent commits fetched yet.'>
+                  <p>Open this repository on GitHub to inspect the latest commit history.</p>
+                </Empty>
+              )}
           </section>
         </div>
         <aside>

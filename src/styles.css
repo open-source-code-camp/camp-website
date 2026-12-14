@@ -4422,3 +4422,11 @@ button.heatmap-cell:focus-visible {
 .setup-checklist strong {
   color: var(--text);
 }
+.commit-sha {
+  font-size: 0.78rem;
+  padding: 0.12rem 0.45rem;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: #14191a;
+  color: var(--sage);
+}

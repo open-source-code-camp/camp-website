@@ -11,6 +11,7 @@ import {
   hasSlotAllocationLabel,
   inspectGitHubRepository,
   isRepoCollaborator,
+  listRepoCommits,
   listRepoOpenIssuesStatus,
   listSlotPullRequestsStatus,
   parseProposalFromPull,
@@ -605,10 +606,37 @@ export function createCampHandler({
       const key = `rpc:get_project_details:${args.p_project}:${page}:${pageSize}`;
       const normalized = { p_project: args.p_project, p_page: page, p_page_size: pageSize };
 
+      const attachCommits = async (payload) => {
+        const project = payload?.project;
+        if (!project?.repo_owner || !project?.repo_name) return payload;
+        const commitKey = `repo:commits:${String(project.repo_owner).toLowerCase()}/${String(project.repo_name).toLowerCase()}`;
+        const commitRes = await cache.getOrLoad(
+          commitKey,
+          () =>
+            listRepoCommits({
+              owner: project.repo_owner,
+              repo: project.repo_name,
+              token: tokenForRepo(config, project.repo_owner),
+              limit: 15,
+              fetchImpl,
+              signal,
+            }),
+          { ttlMs: 60_000, staleTtlMs: 120_000, tags: ['public', 'projects'], force, waitUntil },
+        ).catch(() => ({ value: [] }));
+        return {
+          ...payload,
+          commits: Array.isArray(commitRes?.value) ? commitRes.value : [],
+        };
+      };
+
       if (accessToken) {
         const publicCached = !force ? cache.get(key) : { status: 'miss' };
         if (publicCached.status === 'fresh' && publicCached.value?.project) {
-          return { payload: publicCached.value, cacheHeader: 'HIT', isPrivate: false };
+          return {
+            payload: await attachCommits(publicCached.value),
+            cacheHeader: 'HIT',
+            isPrivate: false,
+          };
         }
         const data = await callRpc(config, 'get_project_details', normalized, accessToken, signal);
         if (data?.project?.status === 'approved') {
@@ -617,9 +645,17 @@ export function createCampHandler({
             staleTtlMs: publicStaleTtlMs,
             tags: ['public', 'projects'],
           });
-          return { payload: data, cacheHeader: 'MISS', isPrivate: false };
+          return {
+            payload: await attachCommits(data),
+            cacheHeader: 'MISS',
+            isPrivate: false,
+          };
         }
-        return { payload: data, cacheHeader: 'PRIVATE', isPrivate: true };
+        return {
+          payload: await attachCommits(data),
+          cacheHeader: 'PRIVATE',
+          isPrivate: true,
+        };
       }
 
       const result = await cache.getOrLoad(
@@ -627,7 +663,11 @@ export function createCampHandler({
         () => callRpc(config, 'get_project_details', normalized, null, signal),
         { ttlMs: publicTtlMs, staleTtlMs: publicStaleTtlMs, tags: ['public', 'projects'], force, waitUntil },
       );
-      return { payload: result.value, cacheHeader: result.cache, isPrivate: false };
+      return {
+        payload: await attachCommits(result.value),
+        cacheHeader: result.cache,
+        isPrivate: false,
+      };
     }
 
     if (name === 'get_contributor') {

@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import {
   AUTO_LABEL_WORKFLOW_CONTENT,
+  formatRepoSlugTitle,
   hasGitHubSlotLabel,
   hasSlotAllocationLabel,
   parseProposalFromPull,
@@ -767,17 +768,27 @@ export async function isRepoCollaborator({
   return res.status === 204;
 }
 
-export function formatRepoTitle(repoName) {
-  const words = String(repoName || '')
-    .replace(/[-_]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (!words) return 'Camp Project';
-  return words
-    .split(' ')
-    .map((w) => (w ? w[0].toUpperCase() + w.slice(1) : ''))
-    .join(' ')
-    .slice(0, 100);
+export const formatRepoTitle = formatRepoSlugTitle;
+
+const SLOT_PROVISION_BOILERPLATE_RE =
+  /Open Source Code Camp\s+[a-z0-9-]+\s+slot\s+#\d+\.\s*Open a ['"`]?slot-allocation['"`]?\s*PR to claim maintainer access\.?/gi;
+
+export function stripSlotBoilerplate(text) {
+  return String(text || '').replace(SLOT_PROVISION_BOILERPLATE_RE, ' ').replace(/\s+/g, ' ').trim();
+}
+
+export function extractReadmeTitle(rawMarkdown, repoName = '') {
+  if (typeof rawMarkdown !== 'string' || !rawMarkdown.trim()) return '';
+  const match = rawMarkdown.match(/^\s*#\s+(.+?)\s*$/m);
+  if (!match) return '';
+  const heading = match[1].replace(/[`*_~]/g, '').trim();
+  if (!heading) return '';
+  const normHeading = heading.toLowerCase().replace(/[^a-z0-9]+/g, '');
+  const normRepo = String(repoName || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+  if (!normHeading || normHeading === 'readme' || (normRepo && normHeading === normRepo)) {
+    return '';
+  }
+  return heading.slice(0, 100);
 }
 
 export function summarizeReadme(rawMarkdown) {
@@ -789,10 +800,8 @@ export function summarizeReadme(rawMarkdown) {
     .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
     .replace(/^#{1,6}\s+.*$/gm, ' ')
-    .replace(/[`*_~>|]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  return cleaned.slice(0, 600).trim();
+    .replace(/[`*_~>|]/g, ' ');
+  return stripSlotBoilerplate(cleaned).slice(0, 600).trim();
 }
 
 export function buildNewIssueUrl({ owner, repo, title, body }) {
@@ -812,7 +821,7 @@ export async function inspectGitHubRepository({
   const baseUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
   const reqSignal = signal ?? AbortSignal.timeout(10_000);
 
-  const [repoRes, langRes, issuesRes] = await Promise.all([
+  const [repoRes, langRes, issuesRes, readmeRes] = await Promise.all([
     fetchGitHubWithPublicFallback({ url: baseUrl, token, fetchImpl, signal: reqSignal }),
     fetchGitHubWithPublicFallback({
       url: `${baseUrl}/languages`,
@@ -823,6 +832,13 @@ export async function inspectGitHubRepository({
     fetchGitHubWithPublicFallback({
       url: `${baseUrl}/issues?state=open&per_page=15`,
       token,
+      fetchImpl,
+      signal: reqSignal,
+    }).catch(() => null),
+    fetchGitHubWithPublicFallback({
+      url: `${baseUrl}/readme`,
+      token,
+      accept: 'application/vnd.github.raw+json',
       fetchImpl,
       signal: reqSignal,
     }).catch(() => null),
@@ -854,23 +870,16 @@ export async function inspectGitHubRepository({
     throw new GitHubOrgError(503, 'GitHub returned an empty repository payload.');
   }
 
-  let description = String(repoData.description || '').trim();
-  if (description.length < 40) {
-    const readmeRes = await fetchGitHubWithPublicFallback({
-      url: `${baseUrl}/readme`,
-      token,
-      accept: 'application/vnd.github.raw+json',
-      fetchImpl,
-      signal: reqSignal,
-    }).catch(() => null);
-    if (readmeRes?.ok) {
-      const readmeText = await readmeRes.text().catch(() => '');
-      const summary = summarizeReadme(readmeText);
-      if (summary) {
-        description = description && !summary.toLowerCase().includes(description.toLowerCase())
-          ? `${description} — ${summary}`.slice(0, 600)
-          : summary;
-      }
+  const rawRepoDesc = stripSlotBoilerplate(repoData.description || '');
+  const readmeText = readmeRes?.ok ? await readmeRes.text().catch(() => '') : '';
+  const readmeTitle = extractReadmeTitle(readmeText, repoData.name || repo);
+  let description = rawRepoDesc;
+  if (description.length < 40 && readmeText) {
+    const summary = summarizeReadme(readmeText);
+    if (summary) {
+      description = description && !summary.toLowerCase().includes(description.toLowerCase())
+        ? `${description} — ${summary}`.slice(0, 600)
+        : summary;
     }
   }
 
@@ -930,14 +939,60 @@ export async function inspectGitHubRepository({
     private: Boolean(repoData.private),
     archived: Boolean(repoData.archived),
     disabled: Boolean(repoData.disabled),
-    title: formatRepoTitle(actualName),
+    title: formatRepoSlugTitle(actualName),
+    readme_title: readmeTitle,
     description,
     tech_stack,
     deployment_url: safeExternalUrl(homepage) ? homepage : '',
     thumbnail_url: `https://opengraph.githubassets.com/1/${encodeURIComponent(ownerLogin)}/${encodeURIComponent(actualName)}`,
     open_issues,
+    open_issues_exact: open_issues.length,
     help_needed_suggestion,
+    raw_repo: repoData,
   };
+}
+
+export async function listRepoCommits({
+  owner,
+  repo,
+  token = '',
+  limit = 15,
+  fetchImpl = globalThis.fetch,
+  signal,
+}) {
+  if (!owner || !repo) return [];
+  const res = await fetchGitHubWithPublicFallback({
+    url: `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits?per_page=${Math.min(Math.max(Number(limit) || 15, 1), 30)}`,
+    token,
+    fetchImpl,
+    signal: signal ?? AbortSignal.timeout(5_000),
+  }).catch(() => null);
+  if (!res?.ok) return [];
+  const items = await readJson(res);
+  if (!Array.isArray(items)) return [];
+  return items
+    .filter((item) => item && typeof item.sha === 'string' && item.sha)
+    .map((item) => {
+      const firstLine = String(item.commit?.message || '')
+        .split(/\r?\n/)[0]
+        .trim()
+        .slice(0, 200);
+      return {
+        sha: item.sha,
+        short_sha: item.sha.slice(0, 7),
+        message: firstLine || 'Commit update',
+        author_login: String(item.author?.login || ''),
+        author_name: String(
+          item.author?.login ||
+            item.commit?.author?.name ||
+            item.commit?.committer?.name ||
+            'Contributor',
+        ),
+        author_avatar: String(item.author?.avatar_url || ''),
+        committed_at: String(item.commit?.author?.date || item.commit?.committer?.date || ''),
+        html_url: safeExternalUrl(String(item.html_url || '')) || '',
+      };
+    });
 }
 
 export async function createRepoIssue({

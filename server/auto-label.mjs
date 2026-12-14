@@ -183,37 +183,76 @@ export function hasSlotAllocationLabel(pull) {
   );
 }
 
+export function isGenericCommitTitle(title) {
+  const clean = String(title || '').trim();
+  if (!clean) return true;
+  if (/^(?:update|create|add|edit|delete|remove|rename)\s+[^\s]+(?:\.[a-z0-9]+)?$/i.test(clean)) {
+    return true;
+  }
+  if (/^(?:initial\s+commit|first\s+commit|patch[-\s]*\d*|wip|fix|test|readme(?:\.md)?)$/i.test(clean)) {
+    return true;
+  }
+  return /^merge\s+pull\s+request\b/i.test(clean);
+}
+
+export function formatRepoSlugTitle(repoName) {
+  const words = String(repoName || '')
+    .replace(/[-_]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!words) return 'Camp Project';
+  return words
+    .split(' ')
+    .map((w) => (w ? w[0].toUpperCase() + w.slice(1) : ''))
+    .join(' ')
+    .slice(0, 100);
+}
+
+const DEFAULT_TEMPLATE_TECH = ['typescript', 'react'];
+
 export function parseProposalFromPull(pull, fallbackRepoName = '') {
-  const rawTitle = String(pull?.title || fallbackRepoName || 'Camp Project')
+  const rawTitle = String(pull?.title || '')
     .replace(/^(?:\[[^\]]+\]\s*)+/, '')
     .trim();
+  const hasCustomTitle = Boolean(rawTitle && !isGenericCommitTitle(rawTitle));
   const body = String(pull?.body || '').replace(/<!--[\s\S]*?-->/g, '').trim();
-  const thumbMatch = body.match(/^(?:thumbnail(?:_url)?|image)\s*:\s*(https:\/\/\S+)/im);
+  const thumbMatch = body.match(/^(?:thumbnail(?:[\s_]+url)?|image)\s*:\s*(https:\/\/\S+)/im);
   const thumbnailUrl = thumbMatch ? safeExternalUrl(thumbMatch[1].trim()) || '' : '';
-  const techMatch = body.match(/^(?:tech(?:_stack)?|technologies)\s*:\s*(.+)$/im);
+  const techMatch = body.match(/^(?:tech(?:[\s_]+stack)?|technologies)\s*:\s*(.+)$/im);
   const techStack = techMatch
     ? [...new Set(techMatch[1].split(',').map((s) => s.trim()).filter(Boolean))].slice(0, 10)
     : [];
-  const helpMatch = body.match(/^(?:help(?:_needed)?|contributions?)\s*:\s*(.+)$/im);
-  const helpNeeded = helpMatch
-    ? helpMatch[1].trim().slice(0, 1000)
+  const hasCustomTech = techStack.length > 0 && !(
+    techStack.length === DEFAULT_TEMPLATE_TECH.length &&
+    techStack.every((t, i) => t.toLowerCase() === DEFAULT_TEMPLATE_TECH[i])
+  );
+  const helpMatch = body.match(/^(?:help(?:[\s_]+needed)?|contributions?)\s*:\s*(.+)$/im);
+  const rawHelp = helpMatch ? helpMatch[1].trim() : '';
+  const isPlaceholderHelp = !rawHelp || /^describe where contributors can help\.?$/i.test(rawHelp);
+  const helpNeeded = !isPlaceholderHelp
+    ? rawHelp.slice(0, 1000)
     : 'Explore open issues and open a pull request on GitHub.';
 
   const cleanedBody = body
     .replace(/^##\s*(?:Pull Request Type|Labels|Slot Allocation Proposal).*$/gim, '')
     .replace(/^[\t ]*-\s*\[[ xX]?\]\s*.*slot[- ]allocation.*$/gim, '')
     .replace(/^[\t ]*(?:labels?|type|category)\s*:.*$/gim, '')
-    .replace(/^(?:thumbnail(?:_url)?|image|tech(?:_stack)?|technologies|help(?:_needed)?|contributions?)\s*:.*$/gim, '')
-    .replace(/^Describe what you are building \(at least 40 characters\)\.$/gim, '')
+    .replace(/^(?:thumbnail(?:[\s_]+url)?|image|tech(?:[\s_]+stack)?|technologies|help(?:[\s_]+needed)?|contributions?)\s*:.*$/gim, '')
+    .replace(/^Describe what you are building \(at least 40 characters\)\.?$/gim, '')
     .trim();
+  const hasCustomDescription = cleanedBody.length >= 40;
 
   return {
-    title: (rawTitle || fallbackRepoName).slice(0, 100),
-    description: cleanedBody.length >= 40
+    title: ((hasCustomTitle ? rawTitle : formatRepoSlugTitle(fallbackRepoName)) || 'Camp Project').slice(0, 100),
+    description: hasCustomDescription
       ? cleanedBody.slice(0, 3000)
       : `Maintained camp project booked via slot allocation PR #${pull?.number || 1}.`,
     tech_stack: techStack,
     help_needed: helpNeeded,
     thumbnail_url: thumbnailUrl,
+    has_custom_title: hasCustomTitle,
+    has_custom_description: hasCustomDescription,
+    has_custom_tech: hasCustomTech,
+    has_custom_help: !isPlaceholderHelp,
   };
 }

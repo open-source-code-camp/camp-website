@@ -344,9 +344,20 @@ export interface LeaderboardResult extends PageResult<LeaderboardEntry> {
   };
   sync: SyncHealth;
 }
+export interface ProjectCommit {
+  sha: string;
+  short_sha: string;
+  message: string;
+  author_login: string;
+  author_name: string;
+  author_avatar?: string;
+  committed_at: string;
+  html_url: string;
+}
 export interface ProjectDetailsResult {
   project: Project | null;
   contributions: Activity[];
+  commits?: ProjectCommit[];
   total: number;
   page: number;
   page_size: number;

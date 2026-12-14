@@ -386,4 +386,15 @@ describe('camp preview workflows', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Repositories & PRs' }));
     expect(screen.getByRole('heading', { name: 'Repositories you mentor' })).toBeTruthy();
   });
+  it('shows repository details on project cards and reveals commits only after opening a project card', () => {
+    window.history.replaceState({}, '', '/projects');
+    render(<App />);
+    expect(screen.queryByRole('heading', { name: 'Recent commits' })).toBeNull();
+    expect(screen.getByText(/camp-builder\/|mentor-/)).toBeTruthy();
+
+    const firstCardLink = screen.getAllByRole('link', { name: /Explore / })[0];
+    fireEvent.click(firstCardLink);
+    expect(screen.getByRole('heading', { name: 'Recent commits' })).toBeTruthy();
+    expect(screen.getByText(/set up core project structure and README/)).toBeTruthy();
+  });
 });

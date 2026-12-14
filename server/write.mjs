@@ -14,6 +14,7 @@ import {
   grantTeamRepoWriteAccess,
   hasGitHubSlotLabel,
   hasSlotAllocationLabel,
+  inspectGitHubRepository,
   listSlotPullRequests,
   mergePullRequest,
   parseProposalFromPull,
@@ -21,6 +22,7 @@ import {
   removeUserFromOrgTeam,
   teamSlugForDomain,
 } from './github-org.mjs';
+import { isGenericCommitTitle } from './auto-label.mjs';
 import { parseRepository, safeExternalUrl } from './validation.mjs';
 
 export class WriteHttpError extends Error {
@@ -145,6 +147,43 @@ export function createServiceClient(config, fetchImpl = globalThis.fetch, signal
   return { rpc, rest, serviceHeaders };
 }
 
+function buildRepoDescriptionFallback({ repoInspect, slot, pullNumber, parsedDescription }) {
+  const repoDesc = String(repoInspect?.description || '').trim();
+  if (repoDesc.length >= 40) return repoDesc.slice(0, 3000);
+  if (repoDesc) {
+    return `${repoDesc} — Open-source repository ${slot.repo_owner}/${slot.repo_name}.`.slice(0, 3000);
+  }
+  return parsedDescription || `Maintained open-source camp project booked via slot allocation PR #${pullNumber || 1}.`;
+}
+
+function resolveSlotProjectDetails({ slot, pullNumber, parsed, repoInspect, overrides = {} }) {
+  const title = overrides.title ||
+    (parsed.has_custom_title
+      ? parsed.title
+      : repoInspect?.readme_title || repoInspect?.title || parsed.title);
+  const description = overrides.description ||
+    (parsed.has_custom_description
+      ? parsed.description
+      : buildRepoDescriptionFallback({
+        repoInspect,
+        slot,
+        pullNumber,
+        parsedDescription: parsed.description,
+      }));
+  const tech_stack = Array.isArray(overrides.tech_stack)
+    ? overrides.tech_stack
+    : parsed.has_custom_tech
+    ? parsed.tech_stack
+    : repoInspect?.tech_stack?.length
+    ? repoInspect.tech_stack
+    : parsed.tech_stack;
+  const help_needed = overrides.help_needed ||
+    (parsed.has_custom_help
+      ? parsed.help_needed
+      : repoInspect?.help_needed_suggestion || parsed.help_needed);
+  return { title, description, tech_stack, help_needed };
+}
+
 export async function finalizeSlotBooking({
   config,
   service,
@@ -174,20 +213,44 @@ export async function finalizeSlotBooking({
     }
   }
 
+  const repoInspect = await inspectGitHubRepository({
+    owner: slot.repo_owner,
+    repo: slot.repo_name,
+    token,
+    fetchImpl,
+    signal,
+  }).catch(() => null);
+  const resolved = resolveSlotProjectDetails({
+    slot,
+    pullNumber: pull.number,
+    parsed,
+    repoInspect,
+    overrides,
+  });
+
   const projectId = await service.rpc('book_domain_slot', {
     p_slot_id: slot.id,
     p_pr_number: pull.number,
     p_author_github_id: authorGithubId,
     p_author_login: authorLogin,
-    p_title: overrides.title || parsed.title,
-    p_description: overrides.description || parsed.description,
-    p_tech_stack: Array.isArray(overrides.tech_stack) ? overrides.tech_stack : parsed.tech_stack,
-    p_help_needed: overrides.help_needed || parsed.help_needed,
+    p_title: resolved.title,
+    p_description: resolved.description,
+    p_tech_stack: resolved.tech_stack,
+    p_help_needed: resolved.help_needed,
     p_thumbnail_url: overrides.thumbnail_url ?? parsed.thumbnail_url,
     p_merged_at: pull.merged_at || new Date().toISOString(),
     p_mentor_id: resolvedMentorId,
     p_actor: actorId,
   });
+
+  if (repoInspect?.raw_repo && projectId) {
+    await service.rpc('save_repository_metadata', {
+      p_project: projectId,
+      p_repository: repoInspect.raw_repo,
+      p_open_issues: Number(repoInspect.open_issues_exact || 0),
+      p_synced: new Date().toISOString(),
+    }).catch(() => {});
+  }
 
   const granted = await grantMaintainerAccess({
     owner: slot.repo_owner,
@@ -851,7 +914,7 @@ export async function handleCampWrite({
           : '';
         const [remainingOpen, bookedSlots] = await Promise.all([
           service.rest(`domain_slots?select=repo_owner,repo_name&status=eq.open${domainFilterClause}`).catch(() => []),
-          service.rest(`domain_slots?select=repo_owner,repo_name&status=eq.booked${domainFilterClause}`).catch(() => []),
+          service.rest(`domain_slots?select=repo_owner,repo_name,booked_project_id,booked_pr_number&status=eq.booked${domainFilterClause}`).catch(() => []),
         ]);
         const syncList = [
           ...(Array.isArray(remainingOpen) ? remainingOpen : []).map((s) => ({ ...s, template: true })),
@@ -871,6 +934,61 @@ export async function handleCampWrite({
           if (synced.workflowSynced) workflowsUpdated++;
           if (synced.warning && !warnings.includes(synced.warning)) {
             warnings.push(synced.warning);
+          }
+          if (!s.template && s.booked_project_id) {
+            const rows = await service.rest(
+              `projects?select=id,title,description,tech_stack,help_needed,metadata_synced_at,repo_owner,repo_name&id=eq.${encodeURIComponent(s.booked_project_id)}&limit=1`,
+            ).catch(() => []);
+            const project = Array.isArray(rows) ? rows[0] : null;
+            if (project) {
+              const repoInspect = await inspectGitHubRepository({
+                owner: s.repo_owner,
+                repo: s.repo_name,
+                token: config.githubOrgToken,
+                fetchImpl,
+                signal,
+              }).catch(() => null);
+              if (repoInspect?.raw_repo) {
+                await service.rpc('save_repository_metadata', {
+                  p_project: project.id,
+                  p_repository: repoInspect.raw_repo,
+                  p_open_issues: Number(repoInspect.open_issues_exact || 0),
+                  p_synced: new Date().toISOString(),
+                }).catch(() => {});
+                const staleTitle = isGenericCommitTitle(project.title);
+                const staleDesc =
+                  /^Help needed:\s*Describe where contributors can help/i.test(String(project.description || '').trim()) ||
+                  /^Maintained (?:open-source )?camp project booked via slot allocation PR/i.test(String(project.description || '').trim());
+                const staleHelp = /^Explore open issues and open a pull request on GitHub\.?$/i.test(
+                  String(project.help_needed || '').trim(),
+                );
+                const patch = {};
+                if (staleTitle) {
+                  patch.title = repoInspect.readme_title || repoInspect.title;
+                }
+                if (staleDesc) {
+                  patch.description = buildRepoDescriptionFallback({
+                    repoInspect,
+                    slot: s,
+                    pullNumber: s.booked_pr_number,
+                    parsedDescription: project.description,
+                  });
+                  if (repoInspect.tech_stack?.length) {
+                    patch.tech_stack = repoInspect.tech_stack;
+                  }
+                }
+                if (staleHelp && repoInspect.help_needed_suggestion) {
+                  patch.help_needed = repoInspect.help_needed_suggestion;
+                }
+                if (Object.keys(patch).length > 0) {
+                  await service.rest(`projects?id=eq.${encodeURIComponent(project.id)}`, {
+                    method: 'PATCH',
+                    headers: { Prefer: 'return=minimal' },
+                    body: JSON.stringify(patch),
+                  }).catch(() => {});
+                }
+              }
+            }
           }
         }
       }

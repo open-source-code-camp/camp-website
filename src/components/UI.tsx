@@ -14,7 +14,7 @@ import { type ReactNode, useEffect, useRef, useState } from 'react';
 import type { DomainId, Project, SyncHealth } from '../types';
 import { useCamp } from '../context/CampContext';
 import { World } from './World';
-import { formatDate, statusLabel } from '../lib/rules';
+import { formatDate, resolveDisplayProject, statusLabel } from '../lib/rules';
 import { PixelItem } from './PixelItem';
 import osccLogo from '../Images/OSCClogo.png';
 
@@ -126,6 +126,7 @@ export function ProjectCard({ project }: { project: Project }) {
   const count = project.merged_prs ?? 0;
   const maintainer = project.owner_display_name || project.owner_username || project.repo_owner;
   const mentor = project.mentor_display_name || project.mentor_username;
+  const display = resolveDisplayProject(project);
   const sourceBadge = project.source_type === 'mentor_personal'
     ? 'Mentor repo'
     : project.slot_number
@@ -136,7 +137,7 @@ export function ProjectCard({ project }: { project: Project }) {
       <Link
         className='project-cover'
         to={`/projects/${project.id}`}
-        aria-label={`Explore ${project.title}`}
+        aria-label={`Explore ${display.title}`}
       >
         <ProjectThumbnail project={project} />
         <span className='project-token' aria-hidden='true'>
@@ -158,10 +159,11 @@ export function ProjectCard({ project }: { project: Project }) {
       <div className='project-card-body'>
         <div className='project-title-row'>
           <h3>
-            <Link to={`/projects/${project.id}`}>{project.title}</Link>
+            <Link to={`/projects/${project.id}`}>{display.title}</Link>
           </h3>
           <span className='small-cube' aria-hidden='true'>◇</span>
         </div>
+        <span className='repo-reference'>{project.repo_owner}/{project.repo_name}</span>
         <div className='project-people-meta'>
           {mentor && (
             <span>
@@ -172,7 +174,7 @@ export function ProjectCard({ project }: { project: Project }) {
             <strong>Maintainer:</strong> {maintainer}
           </span>
         </div>
-        <p>{project.description}</p>
+        <p>{display.description}</p>
         <div className='tags'>
           {project.tech_stack.slice(0, 3).map((tag) => <span key={tag}>{tag}</span>)}
         </div>

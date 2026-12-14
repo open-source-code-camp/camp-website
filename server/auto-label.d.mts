@@ -16,6 +16,8 @@ export declare function buildGitHubNewFileUrl(options: {
   value: string;
 }): string;
 
+export declare function isGenericCommitTitle(title: string): boolean;
+export declare function formatRepoSlugTitle(repoName: string): string;
 export declare function hasGitHubSlotLabel(pull: unknown): boolean;
 export declare function hasSlotAllocationLabel(pull: unknown): boolean;
 export declare function parseProposalFromPull(
@@ -27,4 +29,8 @@ export declare function parseProposalFromPull(
   tech_stack: string[];
   help_needed: string;
   thumbnail_url: string;
+  has_custom_title: boolean;
+  has_custom_description: boolean;
+  has_custom_tech: boolean;
+  has_custom_help: boolean;
 };

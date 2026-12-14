@@ -129,9 +129,32 @@ export function previewRead<N extends keyof ReadResults>(
           b.merged_at.localeCompare(a.merged_at)
         ),
       );
+      const commits = p
+        ? [
+          {
+            sha: `${p.id.slice(0, 7)}1234567890abcdef1234567890abcdef`,
+            short_sha: `${p.id.slice(0, 4)}a1b`,
+            message: `feat(${p.repo_name}): set up core project structure and README`,
+            author_login: p.owner_username || p.repo_owner,
+            author_name: p.owner_display_name || p.owner_username || p.repo_owner,
+            committed_at: p.approved_at || p.created_at,
+            html_url: `${p.repo_url}/commits`,
+          },
+          ...activity.items.slice(0, 5).map((item) => ({
+            sha: `${item.id.replace(/[^a-f0-9]/gi, '').padEnd(12, '0')}abcdef`,
+            short_sha: item.id.replace(/[^a-z0-9]/gi, '').slice(0, 7) || 'c0mm1t1',
+            message: `${item.title} (#${item.pr_number})`,
+            author_login: item.author_login,
+            author_name: item.author_login,
+            committed_at: item.merged_at,
+            html_url: item.html_url || `${p.repo_url}/commits`,
+          })),
+        ]
+        : [];
       result = {
         project: p ?? null,
         contributions: activity.items,
+        commits,
         total: activity.total,
         page,
         page_size: size,

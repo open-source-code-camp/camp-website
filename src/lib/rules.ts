@@ -1,11 +1,25 @@
 import type { Contribution, ContributionSummary, Project } from '../types.ts';
 
+import { formatRepoSlugTitle, isGenericCommitTitle } from '../../server/auto-label.mjs';
 export { parseRepository, safeExternalUrl } from '../../server/validation.mjs';
 export {
   buildGitHubNewFileUrl,
+  formatRepoSlugTitle,
+  isGenericCommitTitle,
   MENTOR_AUTO_LABEL_WORKFLOW_CONTENT,
   MENTOR_PR_TEMPLATE_CONTENT,
 } from '../../server/auto-label.mjs';
+
+export function resolveDisplayProject(project: Pick<Project, 'title' | 'description' | 'repo_owner' | 'repo_name'>) {
+  const title = isGenericCommitTitle(project.title)
+    ? formatRepoSlugTitle(project.repo_name)
+    : project.title;
+  const rawDesc = String(project.description || '').trim();
+  const description = /^Help needed:\s*Describe where contributors can help/i.test(rawDesc)
+    ? `Open-source repository ${project.repo_owner}/${project.repo_name}. Click to view project details, issues, and commits.`
+    : rawDesc;
+  return { title, description };
+}
 
 export function summarize(contributions: Contribution[]): ContributionSummary[] {
   const users = new Map<

@@ -1869,7 +1869,7 @@ test('dynamic workflow script filters against repo labels, strips comments/headi
           { status: 200 },
         );
       }
-      if (url.includes('/rest/v1/domain_slots?select=repo_owner,repo_name&status=eq.booked')) {
+      if (url.includes('/rest/v1/domain_slots?') && url.includes('status=eq.booked')) {
         return new Response(
           JSON.stringify([{ repo_owner: 'open-source-code-camp', repo_name: 'web-dev-slot-2' }]),
           { status: 200 },
@@ -1907,5 +1907,176 @@ test('dynamic workflow script filters against repo labels, strips comments/headi
     pushedPaths.some((p) => p.url.includes('web-dev-slot-2/contents/.github/workflows/auto-label-slot.yml')),
     true,
   );
+});
+
+test('slot booking avoids commit-style titles/placeholders, enriches repo details, and get_project_details loads repo commits', async () => {
+  // PR with generic commit title ("Update README.md") and unedited Help needed prompt strips placeholders cleanly
+  const unedited = parseProposalFromPull(
+    {
+      number: 1,
+      title: 'Update README.md',
+      body: '## Pull Request Type\n\n- [x] `slot-allocation`\n\nThumbnail: https://\nTech: TypeScript, React\nHelp needed: Describe where contributors can help\n\nDescribe what you are building (at least 40 characters).',
+    },
+    'ai-ml-slot-3',
+  );
+  assert.equal(unedited.has_custom_title, false);
+  assert.equal(unedited.has_custom_description, false);
+  assert.equal(unedited.has_custom_tech, false);
+  assert.equal(unedited.has_custom_help, false);
+  assert.equal(unedited.title, 'Ai Ml Slot 3');
+  assert.equal(unedited.description.includes('Help needed:'), false);
+
+  const bookedPayloads = [];
+  const metadataCalls = [];
+  const handler = createCampHandler({
+    env: {
+      SUPABASE_URL: 'https://example.supabase.co',
+      SUPABASE_ANON_KEY: 'anon-key',
+      SUPABASE_SERVICE_ROLE_KEY: 'service-role-key',
+      GITHUB_ORG: 'open-source-code-camp',
+      GITHUB_ORG_TOKEN: 'gh-org-token',
+      GITHUB_WEBHOOK_SECRET: 'hook-secret',
+    },
+    fetchImpl: async (input, init = {}) => {
+      const url = String(input);
+      if (url.includes('/rest/v1/domain_slots?select=*&github_repo_id=eq.7703')) {
+        return new Response(
+          JSON.stringify([{
+            id: 'slot-3',
+            domain_id: 'ai-ml',
+            slot_number: 3,
+            repo_owner: 'open-source-code-camp',
+            repo_name: 'ai-ml-slot-3',
+            repo_url: 'https://github.com/open-source-code-camp/ai-ml-slot-3',
+            github_repo_id: 7703,
+            status: 'open',
+          }]),
+          { status: 200 },
+        );
+      }
+      if (url === 'https://api.github.com/repos/open-source-code-camp/ai-ml-slot-3') {
+        return new Response(
+          JSON.stringify({
+            id: 7703,
+            name: 'ai-ml-slot-3',
+            html_url: 'https://github.com/open-source-code-camp/ai-ml-slot-3',
+            owner: { id: 10, login: 'open-source-code-camp' },
+            description: "Open Source Code Camp ai-ml slot #3. Open a 'slot-allocation' PR to claim maintainer access.",
+            language: 'Python',
+            topics: ['llm', 'rag'],
+            stargazers_count: 4,
+            has_issues: true,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/ai-ml-slot-3/languages')) {
+        return new Response(JSON.stringify({ Python: 4200, TypeScript: 800 }), { status: 200 });
+      }
+      if (url.includes('/ai-ml-slot-3/issues?state=open')) {
+        return new Response(
+          JSON.stringify([{ number: 2, title: 'Add dataset loader', html_url: 'https://github.com/open-source-code-camp/ai-ml-slot-3/issues/2', labels: [{ name: 'good first issue' }] }]),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/ai-ml-slot-3/readme')) {
+        return new Response('# Neural Study Assistant\n\nOpen Source Code Camp ai-ml slot #3. Open a \'slot-allocation\' PR to claim maintainer access.\nAn open-source AI study companion with local indexing and citation notes.', { status: 200 });
+      }
+      if (url.endsWith('/rest/v1/rpc/book_domain_slot')) {
+        bookedPayloads.push(JSON.parse(String(init.body)));
+        return new Response(JSON.stringify('99999999-9999-4999-8999-999999999999'), { status: 200 });
+      }
+      if (url.endsWith('/rest/v1/rpc/save_repository_metadata')) {
+        metadataCalls.push(JSON.parse(String(init.body)));
+        return new Response('null', { status: 200 });
+      }
+      if (url.includes('/collaborators/') || url.includes('/mark_slot_maintainer_granted')) {
+        return new Response(null, { status: 204 });
+      }
+      if (url.includes('/pulls?state=open')) {
+        return new Response('[]', { status: 200 });
+      }
+      if (url.endsWith('/rest/v1/rpc/get_project_details')) {
+        return new Response(
+          JSON.stringify({
+            project: {
+              id: '99999999-9999-4999-8999-999999999999',
+              title: 'Neural Study Assistant',
+              domain_id: 'ai-ml',
+              repo_owner: 'open-source-code-camp',
+              repo_name: 'ai-ml-slot-3',
+              repo_url: 'https://github.com/open-source-code-camp/ai-ml-slot-3',
+              description: 'An open-source AI study companion with local indexing and citation notes.',
+              tech_stack: ['Python', 'llm'],
+              help_needed: 'Add dataset loader',
+              status: 'approved',
+            },
+            contributions: [],
+            total: 0,
+            page: 1,
+            page_size: 25,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/repos/open-source-code-camp/ai-ml-slot-3/commits')) {
+        return new Response(
+          JSON.stringify([
+            {
+              sha: 'abcdef1234567890abcdef1234567890abcdef12',
+              html_url: 'https://github.com/open-source-code-camp/ai-ml-slot-3/commit/abcdef1',
+              author: { login: 'winner-student', avatar_url: 'https://avatars.githubusercontent.com/u/1?v=4' },
+              commit: {
+                message: 'feat: implement vector index\n\nDetailed commit body',
+                author: { name: 'Winner Student', date: '2026-12-14T16:40:00Z' },
+              },
+            },
+          ]),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 500 });
+    },
+  });
+
+  const payload = JSON.stringify({
+    action: 'closed',
+    repository: { id: 7703, name: 'ai-ml-slot-3', owner: { login: 'open-source-code-camp' } },
+    pull_request: {
+      number: 1,
+      merged: true,
+      merged_at: '2026-12-14T16:38:58Z',
+      title: 'Update README.md',
+      body: '## Pull Request Type\r\n\r\n- [x] `slot-allocation`\r\n\r\nThumbnail: https://\r\nTech: TypeScript, React\r\nHelp needed: Describe where contributors can help\r\n\r\nDescribe what you are building (at least 40 characters).',
+      labels: [{ name: 'slot-allocation' }],
+      user: { id: 901, login: 'winner-student' },
+    },
+  });
+  const sig = 'sha256=' + createHmac('sha256', 'hook-secret').update(payload).digest('hex');
+  const hookRes = await handler(
+    new Request('https://camp.example/api/webhooks/github', {
+      method: 'POST',
+      headers: { 'x-github-event': 'pull_request', 'x-hub-signature-256': sig },
+      body: payload,
+    }),
+  );
+  assert.equal(hookRes.status, 200);
+  assert.equal(bookedPayloads[0].p_title, 'Neural Study Assistant');
+  assert.equal(bookedPayloads[0].p_description.includes('AI study companion'), true);
+  assert.deepEqual(bookedPayloads[0].p_tech_stack, ['Python', 'TypeScript', 'llm', 'rag']);
+  assert.equal(metadataCalls[0].p_open_issues, 1);
+
+  const detailRes = await handler(
+    new Request(
+      'https://camp.example/api/camp/read/get_project_details?p_project=' +
+        encodeURIComponent('99999999-9999-4999-8999-999999999999') +
+        '&p_page=1',
+    ),
+  );
+  assert.equal(detailRes.status, 200);
+  const detailBody = await detailRes.json();
+  assert.equal(detailBody.commits.length, 1);
+  assert.equal(detailBody.commits[0].short_sha, 'abcdef1');
+  assert.equal(detailBody.commits[0].message, 'feat: implement vector index');
 });
 
