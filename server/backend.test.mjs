@@ -2232,3 +2232,85 @@ test('runCampSync fetches GitHub metadata/PRs and calls save_repository_metadata
   assert.equal(finishedRuns[0].p_checked, 1);
 });
 
+test('save_resource_progress and verify_resource_progress enforce Microsoft Learn URLs and call RPCs', async () => {
+  const rpcCalls = [];
+  const fetchImpl = async (input, init = {}) => {
+    const url = String(input);
+    if (url.endsWith('/auth/v1/user')) {
+      return new Response(
+        JSON.stringify({
+          id: '11111111-1111-4111-8111-111111111111',
+          identities: [{ provider: 'github', identity_data: { sub: '2001' } }],
+        }),
+        { status: 200 },
+      );
+    }
+    if (url.includes('/rest/v1/profiles?select=github_id,username')) {
+      return new Response(JSON.stringify([{ github_id: 2001, username: 'camp-admin' }]), { status: 200 });
+    }
+    if (url.endsWith('/rest/v1/rpc/check_api_rate_limit')) {
+      return new Response('null', { status: 200 });
+    }
+    if (url.endsWith('/rest/v1/rpc/upsert_resource_progress') || url.endsWith('/rest/v1/rpc/verify_resource_progress')) {
+      const payload = JSON.parse(String(init.body));
+      rpcCalls.push({ url, payload });
+      return new Response(JSON.stringify({ ok: true, plan_id: payload.p_plan_id }), { status: 200 });
+    }
+    return new Response('{}', { status: 500 });
+  };
+
+  const handler = createCampHandler({
+    env: {
+      SUPABASE_URL: 'https://example.supabase.co',
+      SUPABASE_ANON_KEY: 'anon-key',
+      SUPABASE_SERVICE_ROLE_KEY: 'service-role-key',
+    },
+    fetchImpl,
+  });
+
+  const badUrlRes = await handler(
+    new Request('https://camp.example/api/camp/write', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'save_resource_progress',
+        plan_id: 'basic',
+        status: 'completed',
+        transcript_url: 'https://learn.microsoft.com.evil.test/fake',
+      }),
+    }),
+  );
+  assert.equal(badUrlRes.status, 400);
+
+  const saveRes = await handler(
+    new Request('https://camp.example/api/camp/write', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'save_resource_progress',
+        plan_id: 'basic',
+        status: 'completed',
+        transcript_url: 'https://learn.microsoft.com/en-us/users/student/transcript',
+      }),
+    }),
+  );
+  assert.equal(saveRes.status, 200);
+  assert.equal(rpcCalls[0].payload.p_plan_id, 'basic');
+  assert.equal(rpcCalls[0].payload.p_status, 'completed');
+
+  const verifyRes = await handler(
+    new Request('https://camp.example/api/camp/write', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'verify_resource_progress',
+        user_id: '22222222-2222-4222-8222-222222222222',
+        plan_id: 'basic',
+        verified: true,
+      }),
+    }),
+  );
+  assert.equal(verifyRes.status, 200);
+  assert.equal(rpcCalls[1].payload.p_verified, true);
+});
+

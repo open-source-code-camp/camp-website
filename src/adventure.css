@@ -1880,4 +1880,155 @@ textarea:focus-visible {
 .slot-pr-item-scored {
   align-items: flex-start;
 }
+
+.resource-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.resource-guide-banner {
+  padding: 24px;
+  margin-bottom: 1.5rem;
+}
+.resource-guide-grid {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr;
+  gap: 24px;
+  align-items: start;
+}
+.resource-guide-grid h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  color: #eef3ec;
+}
+.resource-guide-grid h3 svg {
+  color: var(--sage);
+}
+.resource-steps {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  color: var(--muted);
+  font-size: .86rem;
+  line-height: 1.6;
+}
+.certificate-checklist {
+  background: #142020;
+  border: 1px solid #354d45;
+  border-radius: 8px;
+  padding: 18px;
+}
+.certificate-checklist ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.certificate-checklist li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: .84rem;
+  color: var(--muted);
+}
+.certificate-checklist li svg {
+  color: var(--sage);
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+.resources-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 20px;
+}
+.resource-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 24px;
+}
+.resource-card-mandatory {
+  border-top: 3px solid var(--amber);
+}
+.resource-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.mandatory-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: #2b2317;
+  border: 1px solid #6b522a;
+  color: var(--amber);
+  font-size: .72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+}
+.track-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: #172726;
+  border: 1px solid #3c5347;
+  color: var(--sage);
+  font-size: .72rem;
+  font-weight: 700;
+}
+.resource-card h2,
+.resource-card h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 1.15rem;
+  color: #eef3ec;
+}
+.resource-card-desc {
+  font-size: .85rem;
+  color: var(--muted);
+  line-height: 1.6;
+}
+.resource-card-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.resource-progress-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.resource-progress-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: .8rem;
+  color: var(--muted);
+}
+.resource-summary-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+@media (max-width: 960px) {
+  .resources-grid,
+  .resource-guide-grid {
+    grid-template-columns: 1fr;
+  }
+}
 .project-repo-stats .repo-freshness { color: var(--muted); }

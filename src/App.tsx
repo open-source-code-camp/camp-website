@@ -8,6 +8,7 @@ import { Home } from './pages/Home';
 import { ProjectDetails, Projects } from './pages/Projects';
 import { Contributor, Leaderboard } from './pages/Community';
 import { Guide } from './pages/Guide';
+import { Resources } from './pages/Resources';
 import { Admin, Dashboard, Review } from './pages/Workspace';
 import { AuthCallback } from './pages/Auth';
 import { Diagnostics } from './pages/Diagnostics';
@@ -320,6 +321,7 @@ export default function App() {
               <Route path='projects' element={<Projects />} />
               <Route path='projects/:id' element={<ProjectDetails />} />
               <Route path='guide' element={<Guide />} />
+              <Route path='resources' element={<Resources />} />
               <Route path='leaderboard' element={<Leaderboard />} />
               <Route path='contributors/:username' element={<Contributor />} />
               <Route path='dashboard' element={<Dashboard />} />

@@ -6,6 +6,7 @@ import {
   Calendar,
   Check,
   ChevronDown,
+  ExternalLink,
   FileBadge2,
   Github,
   Home as HomeIcon,
@@ -18,6 +19,7 @@ import { useCamp } from '../context/CampContext';
 import { Avatar, CampMark, External, Eyebrow, Loading, ProjectCard, ReadError } from '../components/UI';
 import { PixelItem, type PixelItemName } from '../components/PixelItem';
 import { StarterInventory } from '../components/StarterInventory';
+import { MICROSOFT_LEARN_PLANS } from '../lib/resources';
 import { useCampRead } from '../lib/use-camp-read';
 import type { DomainId } from '../types';
 import osccLogo from '../Images/OSCClogo.png';
@@ -120,7 +122,7 @@ const rewardsList = [
     badge: 'Microsoft SA × ABV-IIITM IEEE',
     title: 'Co-branded Certificate of Appreciation',
     description:
-      'Eligible contributors receive a co-branded Certificate of Appreciation from Microsoft Student Ambassadors (Microsoft SA) and ABV-IIITM IEEE Student Branch.',
+      'Eligible contributors receive a co-branded Certificate of Appreciation from Microsoft Student Ambassadors (Microsoft SA) and ABV-IIITM IEEE Student Branch after completing the mandatory Basic Microsoft Learn plan.',
   },
   {
     icon: Award,
@@ -150,7 +152,7 @@ const faqs = [
   ],
   [
     'What are the rules and Hacksagon Finals rewards?',
-    'Top contributors in each weekly challenge earn direct entry to the Finals of Hacksagon along with a free stay on campus for eligible qualifiers (T&C Apply), and eligible contributors receive a co-branded Certificate of Appreciation from Microsoft SA and ABV-IIITM IEEE Student Branch. Plagiarism, spam/low-effort PRs, and multi-account usage result in disqualification.',
+    'Top contributors in each weekly challenge earn direct entry to the Finals of Hacksagon along with a free stay on campus for eligible qualifiers (T&C Apply). Eligible contributors who complete the mandatory Basic Microsoft Learn plan receive a co-branded Certificate of Appreciation from Microsoft SA and ABV-IIITM IEEE Student Branch. Plagiarism, spam/low-effort PRs, and multi-account usage result in disqualification.',
   ],
   [
     'Do the Starter Quests unlock participation?',
@@ -690,6 +692,43 @@ export function Home() {
               Open on Unstop
             </External>
           </div>
+        </div>
+      </section>
+
+      <section className='section container' id='resources'>
+        <div className='section-heading'>
+          <div>
+            <Eyebrow>Microsoft Learn Plans</Eyebrow>
+            <h2>Individual learning resources &amp; certificate plan.</h2>
+            <p className='section-heading-note'>
+              Sign in with GitHub on OSCC and on Microsoft Learn to track and share your progress.
+              Completing the <strong>Basic Foundation Plan</strong> is mandatory for your certificate.
+            </p>
+          </div>
+          <Link to='/resources' className='button secondary small-button'>
+            <BookOpen size={15} /> Open resources &amp; tracker
+          </Link>
+        </div>
+        <div className='resources-grid'>
+          {MICROSOFT_LEARN_PLANS.map((plan) => (
+            <div
+              className={`panel resource-card ${plan.mandatory ? 'resource-card-mandatory' : ''}`}
+              key={plan.id}
+            >
+              <div className='resource-card-head'>
+                <span className={plan.mandatory ? 'mandatory-pill' : 'track-pill'}>
+                  {plan.mandatory ? 'Mandatory for Certificate' : plan.trackLabel}
+                </span>
+              </div>
+              <h3>{plan.title}</h3>
+              <p className='resource-card-desc'>{plan.description}</p>
+              <div className='resource-card-links'>
+                <External href={plan.url} className='button secondary small-button'>
+                  <ExternalLink size={15} /> Launch on Microsoft Learn
+                </External>
+              </div>
+            </div>
+          ))}
         </div>
       </section>
 

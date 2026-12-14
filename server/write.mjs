@@ -65,6 +65,35 @@ function optionalHttpsUrl(value, label) {
   return result;
 }
 
+function optionalLearnUrl(value) {
+  if (!value) return '';
+  const result = text(value, 'Transcript URL', 1, 500);
+  let parsed;
+  try {
+    parsed = new URL(result);
+  } catch {
+    throw new WriteHttpError(400, 'Enter a valid Microsoft Learn transcript or profile URL.');
+  }
+  if (parsed.protocol !== 'https:' || parsed.hostname.toLowerCase() !== 'learn.microsoft.com') {
+    throw new WriteHttpError(400, 'Transcript link must start with https://learn.microsoft.com/.');
+  }
+  return result;
+}
+
+function resourcePlanId(value) {
+  if (!['basic', 'ai-ml', 'web-dev'].includes(String(value))) {
+    throw new WriteHttpError(400, 'Choose a valid Microsoft Learn plan.');
+  }
+  return String(value);
+}
+
+function resourceStatus(value) {
+  if (!['not_started', 'in_progress', 'completed'].includes(String(value))) {
+    throw new WriteHttpError(400, 'Choose a valid resource progress status.');
+  }
+  return String(value);
+}
+
 async function readJsonSafe(response) {
   const raw = await response.text();
   if (!raw) return null;
@@ -1124,6 +1153,30 @@ export async function handleCampWrite({
         p_feedback: feedback,
       });
       return { success: true, score: scored };
+    }
+    case 'save_resource_progress': {
+      const plan = resourcePlanId(body.plan_id);
+      const status = resourceStatus(body.status);
+      const transcriptUrl = optionalLearnUrl(body.transcript_url ?? '');
+      const progress = await service.rpc('upsert_resource_progress', {
+        p_actor: actor,
+        p_plan_id: plan,
+        p_status: status,
+        p_transcript_url: transcriptUrl,
+      });
+      return { success: true, progress };
+    }
+    case 'verify_resource_progress': {
+      const targetUser = uuid(body.user_id);
+      const plan = resourcePlanId(body.plan_id);
+      const verified = body.verified !== false;
+      const progress = await service.rpc('verify_resource_progress', {
+        p_actor: actor,
+        p_target_user: targetUser,
+        p_plan_id: plan,
+        p_verified: verified,
+      });
+      return { success: true, progress };
     }
     default:
       throw new WriteHttpError(400, 'Unknown camp operation.');

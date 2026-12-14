@@ -6,6 +6,7 @@ import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   Award,
   Blocks,
+  BookOpen,
   Check,
   CheckCircle2,
   Clock,
@@ -16,6 +17,7 @@ import {
   Plus,
   RefreshCw,
   Save,
+  Share2,
   ShieldCheck,
   Users,
   X,
@@ -38,6 +40,7 @@ import {
   Status,
 } from '../components/UI';
 import { CampApiError } from '../lib/camp-api';
+import { MICROSOFT_LEARN_PLANS, resourceStatusLabel } from '../lib/resources';
 import { badgesFor, formatDate, safeExternalUrl } from '../lib/rules';
 import { useCampRead } from '../lib/use-camp-read';
 import {
@@ -1066,6 +1069,9 @@ export function Dashboard() {
   const mentorAssignments = read.data.mentor_assignments || [];
   const mentoredProjects = read.data.mentored_projects || [];
   const mentorMergedPrs = read.data.mentor_merged_prs || [];
+  const resourceProgress = read.data.resource_progress || [];
+  const basicResource = resourceProgress.find((r) => r.plan_id === 'basic');
+  const shareProgressUrl = `${window.location.origin}/contributors/${user.username}#resources`;
   const heatmapSeries = buildHeatmapSeries({ role, portalView, dashboard: read.data });
 
   const renderToggleBar = () =>
@@ -1796,6 +1802,64 @@ export function Dashboard() {
           )}
       </section>
       <Pagination page={page} total={read.data.total} onPage={setPage} />
+      <section className='panel' style={{ marginTop: '1.5rem' }}>
+        <div className='panel-title'>
+          <div>
+            <h2>Microsoft Learn resources &amp; certificate prerequisite</h2>
+            <p className='sync-note'>
+              Sign in with GitHub on Microsoft Learn and complete the mandatory Basic plan for your
+              certificate.
+            </p>
+          </div>
+          <div className='resource-header-actions'>
+            <Link to='/resources' className='button secondary small-button'>
+              <BookOpen size={15} /> Open resources tracker
+            </Link>
+            <button
+              type='button'
+              className='button primary small-button'
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(shareProgressUrl);
+                  notify('Shareable Microsoft Learn progress link copied.');
+                } catch {
+                  notify(`Shareable progress URL: ${shareProgressUrl}`);
+                }
+              }}
+            >
+              <Share2 size={15} /> Share progress
+            </button>
+          </div>
+        </div>
+        <div className='resource-summary-list'>
+          {MICROSOFT_LEARN_PLANS.map((plan) => {
+            const entry = resourceProgress.find((r) => r.plan_id === plan.id);
+            const badge = resourceStatusLabel(entry);
+            return (
+              <div className='activity-item' key={plan.id}>
+                <BookOpen size={18} />
+                <div className='activity-item-body'>
+                  <div className='activity-item-head'>
+                    <strong>
+                      {plan.title} {plan.mandatory ? '(Mandatory for Certificate)' : ''}
+                    </strong>
+                    <Status value={badge.tone} text={badge.label} />
+                  </div>
+                  <p>
+                    <External href={plan.url}>Open plan on Microsoft Learn</External>
+                  </p>
+                </div>
+              </div>
+            );
+          })}
+          {!basicResource?.verified && (
+            <p className='fine-print'>
+              Certificate status: Complete the Basic Foundation Plan on Microsoft Learn (signed in
+              with GitHub) and save your status on <Link to='/resources'>Resources</Link>.
+            </p>
+          )}
+        </div>
+      </section>
       {formOpen && (
         <Modal
           title={revising ? 'Give your proposal another pass' : 'Plant the seed for a project'}
@@ -2190,6 +2254,7 @@ export function Admin() {
     updateSettings,
     assignMentor,
     syncMentorAccess,
+    verifyResourceProgress,
     provisionSlots,
     notify,
   } = useCamp();
@@ -2584,6 +2649,72 @@ export function Admin() {
               No sync runs yet. Run the Sync contributions workflow after configuring its secrets.
             </p>
           )}
+      </section>
+      <section className='panel' style={{ marginTop: '1.5rem' }}>
+        <div className='panel-title'>
+          <h2>Microsoft Learn &amp; certificate verification</h2>
+          <Award size={20} />
+        </div>
+        <p className='form-intro'>
+          Verify participants who submitted their Microsoft Learn transcript links (especially the
+          mandatory Basic Foundation Plan for certificates).
+        </p>
+        {(read.data.resource_submissions || []).length > 0
+          ? (
+            <div className='activity-list'>
+              {(read.data.resource_submissions || []).map((item) => {
+                const planTitle =
+                  MICROSOFT_LEARN_PLANS.find((p) => p.id === item.plan_id)?.title || item.plan_id;
+                const badge = resourceStatusLabel(item);
+                return (
+                  <div className='slot-pr-item' key={`${item.user_id}-${item.plan_id}`}>
+                    <div>
+                      <strong>
+                        @{item.username} · {planTitle}
+                      </strong>
+                      <p>
+                        Status: {badge.label}
+                        {item.transcript_url && (
+                          <>
+                            {' · '}
+                            <External href={item.transcript_url}>Microsoft Learn transcript</External>
+                          </>
+                        )}
+                      </p>
+                    </div>
+                    <button
+                      type='button'
+                      className={item.verified
+                        ? 'button secondary small-button'
+                        : 'button primary small-button'}
+                      disabled={busy || item.user_id === user.id}
+                      onClick={async () => {
+                        setBusy(true);
+                        try {
+                          await verifyResourceProgress(item.user_id, item.plan_id, !item.verified);
+                          notify(
+                            !item.verified
+                              ? `Verified ${planTitle} for @${item.username}.`
+                              : `Verification removed for @${item.username}.`,
+                          );
+                          read.reload();
+                        } catch (caught) {
+                          notify(
+                            caught instanceof Error ? caught.message : 'Verification failed.',
+                          );
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                    >
+                      {item.verified ? 'Verified' : 'Verify for certificate'}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )
+          : <p>No participants have submitted Microsoft Learn progress yet.</p>}
       </section>
       <section className='panel'>
         <h2>Administrative activity</h2>

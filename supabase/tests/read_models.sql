@@ -145,5 +145,46 @@ select public.test_assert(
 );
 reset role;
 
+-- Microsoft Learn resource progress & certificate verification
+set role service_role;
+select public.test_expect_error(
+  $cmd$select public.upsert_resource_progress('00000000-0000-0000-0000-000000000003','basic','completed','https://evil.example.com/transcript')$cmd$,
+  'learn.microsoft.com'
+);
+select public.upsert_resource_progress(
+  '00000000-0000-0000-0000-000000000003',
+  'basic',
+  'completed',
+  'https://learn.microsoft.com/en-us/users/builder-3/transcript'
+);
+select public.test_expect_error(
+  $cmd$select public.verify_resource_progress('00000000-0000-0000-0000-000000000003','00000000-0000-0000-0000-000000000003','basic',true)$cmd$,
+  'Mentor or administrator'
+);
+select public.test_expect_error(
+  $cmd$select public.verify_resource_progress('00000000-0000-0000-0000-000000000002','00000000-0000-0000-0000-000000000002','basic',true)$cmd$,
+  'own resource completion'
+);
+select public.verify_resource_progress(
+  '00000000-0000-0000-0000-000000000001',
+  '00000000-0000-0000-0000-000000000003',
+  'basic',
+  true
+);
+reset role;
+set role anon;
+select public.test_assert(
+  (public.get_contributor('builder-3')->'resource_progress'->0->>'verified')::boolean=true,
+  'public contributor profile exposes verified Microsoft Learn progress for sharing'
+);
+reset role;
+set role authenticated;
+set request.jwt.claim.sub='00000000-0000-0000-0000-000000000001';
+select public.test_assert(
+  jsonb_array_length(public.get_admin_overview()->'resource_submissions')=1,
+  'admin overview exposes submitted Microsoft Learn progress for verification'
+);
+reset role;
+
 rollback;
 select 'Read model rankings, scopes, snapshots, pagination, and privacy passed.';

@@ -14,6 +14,23 @@ export type ProjectSourceType = 'org_slot' | 'mentor_personal';
 export type ReviewDecision = Exclude<ProjectStatus, 'pending'>;
 export type Role = 'participant' | 'mentor' | 'admin';
 export type PortalView = 'mentor' | 'contributor';
+export type ResourcePlanId = 'basic' | 'ai-ml' | 'web-dev';
+export type ResourceProgressStatus = 'not_started' | 'in_progress' | 'completed';
+export interface ResourceProgress {
+  id?: string;
+  user_id: string;
+  plan_id: ResourcePlanId;
+  status: ResourceProgressStatus;
+  transcript_url: string;
+  verified: boolean;
+  verified_at?: string | null;
+  updated_at: string;
+}
+export interface AdminResourceSubmission extends ResourceProgress {
+  username: string;
+  display_name: string;
+  avatar_url: string;
+}
 export interface DailyContribution {
   date: string;
   count: number;
@@ -245,6 +262,7 @@ export interface CampData {
   mentors: MentorAssignment[];
   roles: UserRole[];
   slots?: DomainSlot[];
+  resource_progress?: ResourceProgress[];
   settings: CampSettings;
 }
 export interface ProposalInput {
@@ -368,6 +386,7 @@ export interface ContributorResult {
   summary: ContributionSummary;
   contributions: Activity[];
   daily_contributions?: DailyContribution[];
+  resource_progress?: ResourceProgress[];
   total: number;
   page: number;
   page_size: number;
@@ -420,6 +439,7 @@ export interface DashboardResult {
   mentor_open_prs?: MentorRepoOpenPr[];
   mentor_open_issues?: MentorRepoOpenIssue[];
   mentor_token_required_repos?: MentorTokenRequiredRepo[];
+  resource_progress?: ResourceProgress[];
   open_slot_prs?: OpenSlotPr[];
   open_contributions?: OpenContributionPr[];
   summary: ContributionSummary;
@@ -462,6 +482,7 @@ export interface AdminResult {
   domains: Domain[];
   mentors: MentorAssignment[];
   slots?: DomainSlot[];
+  resource_submissions?: AdminResourceSubmission[];
   settings: CampSettings;
   sync_runs: SyncRun[];
   audit_logs: AuditRecord[];

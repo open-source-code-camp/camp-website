@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
-import { Award, Blocks, Compass, GitPullRequest, RefreshCw, Search, Trophy } from 'lucide-react';
+import { Award, Blocks, BookOpen, Compass, GitPullRequest, RefreshCw, Search, Share2, Trophy } from 'lucide-react';
 import { PixelItem } from '../components/PixelItem';
 import { useCamp } from '../context/CampContext';
 import {
@@ -12,8 +12,10 @@ import {
   Pagination,
   QualityScoreBadge,
   ReadError,
+  Status,
   SyncStatus,
 } from '../components/UI';
+import { MICROSOFT_LEARN_PLANS, resourceStatusLabel } from '../lib/resources';
 import { badgesFor, formatDate } from '../lib/rules';
 import { useCampRead } from '../lib/use-camp-read';
 import { useDebouncedSearch } from '../lib/use-debounced-search';
@@ -203,7 +205,7 @@ export function Leaderboard() {
 
 export function Contributor() {
   const { username } = useParams();
-  const { preview } = useCamp();
+  const { preview, notify } = useCamp();
   const [page, setPage] = useState(1);
   useEffect(() => setPage(1), [username]);
   const read = useCampRead(
@@ -231,6 +233,8 @@ export function Contributor() {
     );
   }
   const summary = read.data.summary, contributions = read.data.contributions;
+  const resourceProgress = read.data.resource_progress || [];
+  const shareProfileUrl = `${window.location.origin}/contributors/${profile.username}#resources`;
   return (
     <div className='container page profile-page'>
       <Link to='/leaderboard' className='breadcrumb'>Community / Builders</Link>
@@ -319,6 +323,54 @@ export function Contributor() {
             </Empty>
           )}
         <Pagination page={page} total={read.data.total} onPage={setPage} />
+      </section>
+      <section className='panel' id='resources' style={{ marginTop: '1.5rem' }}>
+        <div className='panel-title'>
+          <div>
+            <h2>Microsoft Learn Resources</h2>
+            <p className='sync-note'>
+              Shared learning progress. The Basic Foundation Plan is mandatory for the certificate.
+            </p>
+          </div>
+          <button
+            type='button'
+            className='button secondary small-button'
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(shareProfileUrl);
+                notify('Shareable progress link copied.');
+              } catch {
+                notify(`Shareable progress URL: ${shareProfileUrl}`);
+              }
+            }}
+          >
+            <Share2 size={15} /> Copy shareable link
+          </button>
+        </div>
+        <div className='resource-summary-list'>
+          {MICROSOFT_LEARN_PLANS.map((plan) => {
+            const entry = resourceProgress.find((r) => r.plan_id === plan.id);
+            const badge = resourceStatusLabel(entry);
+            return (
+              <div className='activity-item' key={plan.id}>
+                <BookOpen size={18} />
+                <div className='activity-item-body'>
+                  <div className='activity-item-head'>
+                    <strong>
+                      {plan.title} {plan.mandatory ? '(Mandatory for Certificate)' : ''}
+                    </strong>
+                    <Status value={badge.tone} text={badge.label} />
+                  </div>
+                  {entry?.transcript_url && !preview && (
+                    <p>
+                      <External href={entry.transcript_url}>Microsoft Learn transcript</External>
+                    </p>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
       </section>
     </div>
   );

@@ -226,6 +226,18 @@ export function initialDemo(): CampData {
       { user_id: 'demo-admin', role: 'admin' },
     ],
     slots,
+    resource_progress: [
+      {
+        id: 'demo-res-1',
+        user_id: 'demo-user-1',
+        plan_id: 'basic',
+        status: 'completed',
+        transcript_url: 'https://learn.microsoft.com/en-us/users/river-builds/transcript',
+        verified: false,
+        verified_at: null,
+        updated_at: date,
+      },
+    ],
     settings: {
       id: true,
       name: 'Open Source Code Camp 2.0',
@@ -246,7 +258,7 @@ export function loadDemo(): CampData {
         ['projects', 'profiles', 'reviews', 'contributions', 'mentors', 'roles'].every((key) =>
           Array.isArray(value[key])
         ) && typeof value.settings?.registration_open === 'boolean'
-      ) return value;
+      ) return { resource_progress: [], ...value };
     }
   } catch { /* A blocked or damaged store falls back to a fresh preview. */ }
   return initialDemo();

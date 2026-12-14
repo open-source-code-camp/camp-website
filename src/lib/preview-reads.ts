@@ -209,6 +209,9 @@ export function previewRead<N extends keyof ReadResults>(
       let p = data.profiles.find((p) =>
         p.username.toLowerCase() === String(args.p_username).toLowerCase()
       );
+      if (!p && user && user.username.toLowerCase() === String(args.p_username).toLowerCase()) {
+        p = user;
+      }
       const registered = Boolean(p);
       if (!p) {
         const c = eligible.find((c) =>
@@ -249,6 +252,9 @@ export function previewRead<N extends keyof ReadResults>(
         summary: summaryFor(p?.github_id ?? 0, p?.username || ''),
         contributions: activity.items,
         daily_contributions: buildDaily(mineActivity),
+        resource_progress: registered && p
+          ? (data.resource_progress || []).filter((rp) => rp.user_id === p!.id)
+          : [],
         total: activity.total,
         page,
         page_size: size,
@@ -396,6 +402,7 @@ export function previewRead<N extends keyof ReadResults>(
         mentor_open_prs,
         mentor_open_issues,
         mentor_token_required_repos: [],
+        resource_progress: (data.resource_progress || []).filter((rp) => rp.user_id === user.id),
         open_slot_prs: [],
         open_contributions: [],
         summary: summaryFor(user.github_id, user.username),
@@ -434,6 +441,24 @@ export function previewRead<N extends keyof ReadResults>(
       const profiles = data.profiles.filter((p) =>
         p.username.toLowerCase().includes(String(args.p_profile_query || '').toLowerCase())
       );
+      const resource_submissions = (data.resource_progress || [])
+        .map((rp) => {
+          const profile = data.profiles.find((p) => p.id === rp.user_id);
+          return profile
+            ? {
+              ...rp,
+              username: profile.username,
+              display_name: profile.display_name || profile.username,
+              avatar_url: profile.avatar_url || '',
+            }
+            : null;
+        })
+        .filter((item): item is NonNullable<typeof item> =>
+          Boolean(
+            item &&
+              item.username.toLowerCase().includes(String(args.p_profile_query || '').toLowerCase()),
+          )
+        );
       result = {
         projects: projects.filter((p) => p.status === 'approved'),
         profiles: profiles.slice(0, 25),
@@ -441,6 +466,7 @@ export function previewRead<N extends keyof ReadResults>(
         domains,
         mentors: data.mentors,
         slots,
+        resource_submissions,
         settings: data.settings,
         sync_runs: [],
         audit_logs: [],

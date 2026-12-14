@@ -397,4 +397,47 @@ describe('camp preview workflows', () => {
     expect(screen.getByRole('heading', { name: 'Recent commits' })).toBeTruthy();
     expect(screen.getByText(/set up core project structure and README/)).toBeTruthy();
   });
+  it('displays Microsoft Learn plans on /resources, tracks progress, shows shareable progress, and lets admin verify', async () => {
+    window.history.replaceState({}, '', '/resources');
+    render(<App />);
+
+    expect(screen.getByRole('heading', { name: /Learning resources/ })).toBeTruthy();
+    expect(screen.getByText('Mandatory for Certificate')).toBeTruthy();
+    const links = screen.getAllByRole('link', { name: /Start plan on Microsoft Learn/ });
+    expect(links.map((el) => el.getAttribute('href'))).toEqual([
+      'https://learn.microsoft.com/en-us/plans/p0wyizt710r24r?tab=tab-created&sharingId=8A048DB5F909289F&wt.mc_id=studentamb_672223',
+      'https://learn.microsoft.com/en-us/plans/kk2ga2t3jgqx4y?tab=tab-created&sharingId=8A048DB5F909289F&wt.mc_id=studentamb_672223',
+      'https://learn.microsoft.com/en-us/plans/xkmyaptkzx1yx5?sharingId=8A048DB5F909289F&wt.mc_id=studentamb_672223',
+    ]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Explore preview tracker' }));
+    fireEvent.change(screen.getByLabelText('Progress status for basic'), {
+      target: { value: 'completed' },
+    });
+    fireEvent.change(screen.getByLabelText('Microsoft Learn transcript URL for basic'), {
+      target: { value: 'https://learn.microsoft.com/en-us/users/camp-builder/transcript' },
+    });
+    fireEvent.click(screen.getAllByRole('button', { name: 'Save progress' })[0]);
+
+    await waitFor(() =>
+      expect(screen.getByRole('status').textContent).toContain('Resource progress saved')
+    );
+
+    // Visit shareable builder profile to verify shared Microsoft Learn resource section renders
+    fireEvent.click(screen.getByRole('link', { name: /View shareable profile/ }));
+    expect(screen.getByRole('heading', { name: 'Microsoft Learn Resources' })).toBeTruthy();
+    expect(screen.getAllByText('Completed · awaiting check').length).toBeGreaterThanOrEqual(1);
+
+    // Switch to Admin and verify submitted Microsoft Learn plan
+    fireEvent.change(screen.getByRole('combobox', { name: 'View as' }), {
+      target: { value: 'admin' },
+    });
+    fireEvent.click(screen.getByRole('link', { name: 'My camp' }));
+    fireEvent.click(screen.getByRole('link', { name: 'Camp settings' }));
+    expect(screen.getByRole('heading', { name: /Microsoft Learn & certificate verification/ })).toBeTruthy();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Verify for certificate' })[0]);
+    await waitFor(() =>
+      expect(screen.getByRole('status').textContent).toContain('Verified Basic Foundation Plan')
+    );
+  });
 });

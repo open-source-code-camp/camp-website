@@ -73,8 +73,8 @@ export function Loading() {
     </div>
   );
 }
-export function Status({ value }: { value: string }) {
-  return <span className={`status status-${value}`}>{statusLabel(value)}</span>;
+export function Status({ value, text }: { value: string; text?: string }) {
+  return <span className={`status status-${value}`}>{text || statusLabel(value)}</span>;
 }
 export function Avatar(
   { username, size = 'normal', avatarUrl }: {

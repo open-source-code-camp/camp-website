@@ -18,6 +18,8 @@ import {
   type PortalView,
   type Profile,
   type ProposalInput,
+  type ResourcePlanId,
+  type ResourceProgressStatus,
   type ReviewDecision,
   type Role,
   teamSlugForDomain,
@@ -27,6 +29,7 @@ import { fetchCampBootstrap, inspectGitHubRepo, invokeCampWrite } from '../lib/c
 import { invalidateCampCache } from '../lib/read-cache';
 import { configurationError, isLive, supabase } from '../lib/supabase';
 import { parseRepository, slotsUsed } from '../lib/rules';
+import { isValidLearnUrl } from '../lib/resources';
 
 const previewUser: Profile = {
   id: 'demo-self',
@@ -86,6 +89,16 @@ interface CampContextValue {
   syncSlots: (domain?: DomainId) => Promise<Record<string, unknown> | void>;
   review: (id: string, decision: ReviewDecision, feedback: string) => Promise<void>;
   scorePullRequest: (pullRequestId: string, score: number, feedback?: string) => Promise<void>;
+  saveResourceProgress: (
+    planId: ResourcePlanId,
+    status: ResourceProgressStatus,
+    transcriptUrl?: string,
+  ) => Promise<void>;
+  verifyResourceProgress: (
+    userId: string,
+    planId: ResourcePlanId,
+    verified?: boolean,
+  ) => Promise<void>;
   updateProject: (id: string, description: string, deployment_url: string) => Promise<void>;
   setCapacity: (domain: DomainId, capacity: number) => Promise<void>;
   assignMentor: (
@@ -585,6 +598,98 @@ export function CampProvider({ children }: { children: ReactNode }) {
     pr.quality_scored_by = actor.id;
     savePreview(next);
   };
+  const saveResourceProgress = async (
+    planId: ResourcePlanId,
+    status: ResourceProgressStatus,
+    transcriptUrl = '',
+  ) => {
+    const actor = requireUser();
+    const cleanUrl = transcriptUrl.trim();
+    if (!isValidLearnUrl(cleanUrl)) {
+      throw new Error('Transcript link must start with https://learn.microsoft.com/.');
+    }
+    if (isLive) {
+      await api('save_resource_progress', {
+        plan_id: planId,
+        status,
+        transcript_url: cleanUrl,
+      });
+      return;
+    }
+    const next = structuredClone(data);
+    next.resource_progress = next.resource_progress || [];
+    const existing = next.resource_progress.find((r) =>
+      r.user_id === actor.id && r.plan_id === planId
+    );
+    const nowIso = new Date().toISOString();
+    if (existing) {
+      const keepVerified = existing.verified && status === 'completed' &&
+        existing.transcript_url === cleanUrl;
+      existing.status = status;
+      existing.transcript_url = cleanUrl;
+      existing.verified = keepVerified;
+      if (!keepVerified) existing.verified_at = null;
+      existing.updated_at = nowIso;
+    } else {
+      next.resource_progress.push({
+        id: crypto.randomUUID(),
+        user_id: actor.id,
+        plan_id: planId,
+        status,
+        transcript_url: cleanUrl,
+        verified: false,
+        verified_at: null,
+        updated_at: nowIso,
+      });
+    }
+    if (!next.profiles.some((p) => p.id === actor.id)) next.profiles.push(actor);
+    savePreview(next);
+  };
+  const verifyResourceProgress = async (
+    userId: string,
+    planId: ResourcePlanId,
+    verified = true,
+  ) => {
+    const actor = requireUser();
+    if (role === 'participant') {
+      throw new Error('Mentor or administrator access required.');
+    }
+    if (actor.id === userId) {
+      throw new Error('You cannot verify your own resource completion.');
+    }
+    if (isLive) {
+      await api('verify_resource_progress', {
+        user_id: userId,
+        plan_id: planId,
+        verified,
+      });
+      return;
+    }
+    const next = structuredClone(data);
+    next.resource_progress = next.resource_progress || [];
+    const existing = next.resource_progress.find((r) =>
+      r.user_id === userId && r.plan_id === planId
+    );
+    const nowIso = new Date().toISOString();
+    if (existing) {
+      if (verified) existing.status = 'completed';
+      existing.verified = verified;
+      existing.verified_at = verified ? nowIso : null;
+      existing.updated_at = nowIso;
+    } else {
+      next.resource_progress.push({
+        id: crypto.randomUUID(),
+        user_id: userId,
+        plan_id: planId,
+        status: verified ? 'completed' : 'in_progress',
+        transcript_url: '',
+        verified,
+        verified_at: verified ? nowIso : null,
+        updated_at: nowIso,
+      });
+    }
+    savePreview(next);
+  };
   const updateProject = async (id: string, description: string, deployment_url: string) => {
     const actor = requireUser();
     if (isLive) {
@@ -768,6 +873,8 @@ export function CampProvider({ children }: { children: ReactNode }) {
         syncSlots,
         review,
         scorePullRequest,
+        saveResourceProgress,
+        verifyResourceProgress,
         updateProject,
         setCapacity,
         assignMentor,
