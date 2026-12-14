@@ -145,7 +145,8 @@ export function Projects() {
           <div className='panel-title'>
             <h2>Open maintainer slots</h2>
             <span className='sync-note'>
-              First merged <code>slot-allocation</code> PR becomes the maintainer
+              Open a fork PR and check <code>[x] slot-allocation</code> in the PR description (or
+              start title with <code>[slot-allocation]</code>). First merged PR becomes maintainer.
             </span>
           </div>
           <div className='open-slots-grid'>

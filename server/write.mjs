@@ -1,15 +1,18 @@
 import {
+  addPullRequestLabels,
   addUserToOrgTeam,
   buildNewIssueUrl,
   closeCompetingSlotPullRequests,
   createOrGetSlotRepo,
   createRepoIssue,
   ensureDomainMentorTeam,
+  ensureSlotRepoFiles,
   getPullRequest,
   GitHubOrgError,
   grantMaintainerAccess,
   grantRepoWriteCollaborator,
   grantTeamRepoWriteAccess,
+  hasGitHubSlotLabel,
   hasSlotAllocationLabel,
   listSlotPullRequests,
   mergePullRequest,
@@ -200,6 +203,17 @@ export async function finalizeSlotBooking({
       p_slot_id: slot.id,
       p_granted_at: new Date().toISOString(),
     }).catch(() => {});
+  }
+
+  if (config.githubOrgToken && !hasGitHubSlotLabel(pull)) {
+    await addPullRequestLabels({
+      owner: slot.repo_owner,
+      repo: slot.repo_name,
+      prNumber: pull.number,
+      token: config.githubOrgToken,
+      fetchImpl,
+      signal,
+    }).catch(() => false);
   }
 
   const closedPrs = await closeCompetingSlotPullRequests({
@@ -828,7 +842,31 @@ export async function handleCampWrite({
         fetchImpl,
         signal,
       });
-      return { booked };
+      let templatesUpdated = 0;
+      let workflowsUpdated = 0;
+      const warnings = [];
+      if (config.githubOrgToken) {
+        const slotQuery = domainId
+          ? `domain_slots?select=repo_owner,repo_name&status=eq.open&domain_id=eq.${encodeURIComponent(domainId)}`
+          : 'domain_slots?select=repo_owner,repo_name&status=eq.open';
+        const remainingOpen = await service.rest(slotQuery).catch(() => []);
+        for (const s of Array.isArray(remainingOpen) ? remainingOpen : []) {
+          const synced = await ensureSlotRepoFiles({
+            org: s.repo_owner,
+            repoName: s.repo_name,
+            token: config.githubOrgToken,
+            overwrite: true,
+            fetchImpl,
+            signal,
+          }).catch(() => ({ templateSynced: false, workflowSynced: false, warning: '' }));
+          if (synced.templateSynced) templatesUpdated++;
+          if (synced.workflowSynced) workflowsUpdated++;
+          if (synced.warning && !warnings.includes(synced.warning)) {
+            warnings.push(synced.warning);
+          }
+        }
+      }
+      return { booked, templates_updated: templatesUpdated, workflows_updated: workflowsUpdated, warnings };
     }
     case 'review_project': {
       if (!['approved', 'rejected', 'changes_requested'].includes(body.decision)) {

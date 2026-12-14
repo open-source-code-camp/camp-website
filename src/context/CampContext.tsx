@@ -83,7 +83,7 @@ interface CampContextValue {
   ) => Promise<AddMentorProjectResult>;
   provisionSlots: (domain: DomainId, count: number) => Promise<void>;
   bookSlotPr: (slotId: string, prNumber: number) => Promise<void>;
-  syncSlots: (domain?: DomainId) => Promise<void>;
+  syncSlots: (domain?: DomainId) => Promise<Record<string, unknown> | void>;
   review: (id: string, decision: ReviewDecision, feedback: string) => Promise<void>;
   scorePullRequest: (pullRequestId: string, score: number, feedback?: string) => Promise<void>;
   updateProject: (id: string, description: string, deployment_url: string) => Promise<void>;
@@ -508,7 +508,7 @@ export function CampProvider({ children }: { children: ReactNode }) {
   const syncSlots = async (domain_id?: DomainId) => {
     requireUser();
     if (isLive) {
-      await api('sync_slots', domain_id ? { domain_id } : {});
+      return await api('sync_slots', domain_id ? { domain_id } : {});
     }
   };
   const review = async (id: string, decision: ReviewDecision, feedback: string) => {

@@ -4,7 +4,14 @@ import { createHmac } from 'node:crypto';
 import { createCache } from './cache.mjs';
 import { filterLeaderboardCatalog, filterProjectCatalog } from './filter.mjs';
 import { createCampHandler } from './handler.mjs';
-import { ensureDomainMentorTeam, teamSlugForDomain } from './github-org.mjs';
+import {
+  ensureDomainMentorTeam,
+  ensureSlotRepoFiles,
+  hasSlotAllocationLabel,
+  parseProposalFromPull,
+  SLOT_PR_TEMPLATE_CONTENT,
+  teamSlugForDomain,
+} from './github-org.mjs';
 
 test('cache supports TTL, stale-while-revalidate, singleflight, and generation-safe invalidation', async () => {
   let time = 1000;
@@ -1600,5 +1607,118 @@ test('score_pull_request validates score bounds, records PR score, and webhook i
   assert.equal(hookJson.recorded_contribution, 18);
   assert.equal(upserts[0].pr_number, 18);
   assert.equal(upserts[0].author_login, 'student-dev');
+});
+
+test('fork slot-allocation checkbox/title auto-recognizes proposals, labels via webhook, and seeds repo files safely', async () => {
+  // Unchecked PR template never triggers false positive
+  assert.equal(hasSlotAllocationLabel({ title: 'Docs typo', body: SLOT_PR_TEMPLATE_CONTENT, labels: [] }), false);
+  // Checked checkbox, directive, and [slot-allocation] title match
+  assert.equal(
+    hasSlotAllocationLabel({
+      title: 'My Proposal',
+      body: SLOT_PR_TEMPLATE_CONTENT.replace('- [ ] `slot-allocation`', '- [x] `slot-allocation`'),
+      labels: [],
+    }),
+    true,
+  );
+  assert.equal(hasSlotAllocationLabel({ title: '[slot-allocation] Awesome App', body: '', labels: [] }), true);
+  assert.equal(hasSlotAllocationLabel({ title: 'App', body: 'Label: slot-allocation', labels: [] }), true);
+
+  const parsed = parseProposalFromPull(
+    {
+      number: 5,
+      title: '[slot-allocation] Campus Navigator',
+      body: `${SLOT_PR_TEMPLATE_CONTENT.replace('- [ ] `slot-allocation`', '- [x] `slot-allocation`')}\n\nA campus map tool built with accessible React routes and offline caching support.`,
+    },
+    'web-dev-slot-1',
+  );
+  assert.equal(parsed.title, 'Campus Navigator');
+  assert.equal(parsed.description.includes('Pull Request Type'), false);
+  assert.equal(parsed.description.includes('Campus map') || parsed.description.includes('campus map'), true);
+
+  // ensureSlotRepoFiles continues gracefully if token lacks Workflows: write (403 on .github/workflows/*)
+  const repoCalls = [];
+  const templateSync = await ensureSlotRepoFiles({
+    org: 'open-source-code-camp',
+    repoName: 'web-dev-slot-1',
+    token: 'gh-org-token',
+    overwrite: true,
+    fetchImpl: async (input, init = {}) => {
+      const url = String(input);
+      repoCalls.push({ url, method: init.method || 'GET' });
+      if (url.endsWith('/labels')) return new Response('{}', { status: 422 });
+      if (url.includes('/contents/.github/PULL_REQUEST_TEMPLATE.md') && (init.method || 'GET') === 'GET') {
+        return new Response('{}', { status: 404 });
+      }
+      if (url.includes('/contents/.github/PULL_REQUEST_TEMPLATE.md') && init.method === 'PUT') {
+        return new Response('{}', { status: 201 });
+      }
+      if (url.includes('/contents/.github/workflows/auto-label-slot.yml') && (init.method || 'GET') === 'GET') {
+        return new Response('{}', { status: 404 });
+      }
+      if (url.includes('/contents/.github/workflows/auto-label-slot.yml') && init.method === 'PUT') {
+        return new Response(JSON.stringify({ message: 'Resource not accessible by personal access token' }), { status: 403 });
+      }
+      return new Response('{}', { status: 500 });
+    },
+  });
+  assert.equal(templateSync.templateSynced, true);
+  assert.equal(templateSync.workflowSynced, false);
+  assert.equal(templateSync.warning.includes('Workflows: Read and write'), true);
+
+  // Webhook auto-attaches slot-allocation label on newly opened fork PR checking [x] slot-allocation
+  const addedLabels = [];
+  const handler = createCampHandler({
+    env: {
+      SUPABASE_URL: 'https://example.supabase.co',
+      SUPABASE_ANON_KEY: 'anon-key',
+      SUPABASE_SERVICE_ROLE_KEY: 'service-role-key',
+      GITHUB_ORG_TOKEN: 'gh-org-token',
+      GITHUB_WEBHOOK_SECRET: 'hook-secret',
+    },
+    fetchImpl: async (input, init = {}) => {
+      const url = String(input);
+      if (url.includes('/rest/v1/domain_slots?select=*&status=eq.open&github_repo_id=eq.7009')) {
+        return new Response(
+          JSON.stringify([{ id: 'slot-9', repo_owner: 'open-source-code-camp', repo_name: 'web-dev-slot-1', status: 'open' }]),
+          { status: 200 },
+        );
+      }
+      if (url === 'https://api.github.com/repos/open-source-code-camp/web-dev-slot-1/issues/14/labels') {
+        addedLabels.push(JSON.parse(String(init.body)));
+        return new Response('[]', { status: 200 });
+      }
+      return new Response('{}', { status: 500 });
+    },
+  });
+
+  const payload = JSON.stringify({
+    action: 'opened',
+    repository: { id: 7009, name: 'web-dev-slot-1', owner: { login: 'open-source-code-camp' } },
+    pull_request: {
+      number: 14,
+      state: 'open',
+      title: 'My fork slot application',
+      body: '- [x] `slot-allocation`\n\nBuilding a full-stack accessible scheduler for student communities.',
+      labels: [],
+      user: { id: 4444, login: 'fork-student' },
+    },
+  });
+  const sig = 'sha256=' + createHmac('sha256', 'hook-secret').update(payload).digest('hex');
+  const res = await handler(
+    new Request('https://camp.example/api/webhooks/github', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-github-event': 'pull_request',
+        'x-hub-signature-256': sig,
+      },
+      body: payload,
+    }),
+  );
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.labeled_slot_pr, 14);
+  assert.deepEqual(addedLabels[0].labels, ['slot-allocation']);
 });
 

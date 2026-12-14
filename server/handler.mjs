@@ -3,9 +3,11 @@ import { contributionFromPull } from '../scripts/sync-lib.mjs';
 import { createCache } from './cache.mjs';
 import { clampPage, clampPageSize, filterLeaderboardCatalog, filterProjectCatalog } from './filter.mjs';
 import {
+  addPullRequestLabels,
   getPullRequest,
   getTeamMembershipState,
   GitHubOrgError,
+  hasGitHubSlotLabel,
   hasSlotAllocationLabel,
   inspectGitHubRepository,
   isRepoCollaborator,
@@ -1212,12 +1214,45 @@ export function createCampHandler({
     }
     const pr = payload?.pull_request;
     const repo = payload?.repository;
-    if (payload?.action !== 'closed' || !pr?.merged || !repo) {
+    if (!pr || !repo) {
       return { ok: true, ignored: true };
     }
 
     const service = createServiceClient(config, fetchImpl, request.signal);
     const repoId = Number(repo.id);
+    if (
+      ['opened', 'edited', 'reopened'].includes(String(payload?.action || '')) &&
+      pr.state === 'open' &&
+      !hasGitHubSlotLabel(pr) &&
+      hasSlotAllocationLabel(pr)
+    ) {
+      const matches = Number.isSafeInteger(repoId) && repoId > 0
+        ? await service.rest(`domain_slots?select=*&status=eq.open&github_repo_id=eq.${repoId}&limit=1`)
+          .catch(() => [])
+        : await service.rest(
+          `domain_slots?select=*&status=eq.open&repo_owner=eq.${encodeURIComponent(String(repo.owner?.login || ''))}&repo_name=eq.${encodeURIComponent(String(repo.name || ''))}&limit=1`,
+        ).catch(() => []);
+      const slot = Array.isArray(matches) ? matches[0] : null;
+      if (slot && config.githubOrgToken) {
+        const labeled = await addPullRequestLabels({
+          owner: slot.repo_owner,
+          repo: slot.repo_name,
+          prNumber: pr.number,
+          token: config.githubOrgToken,
+          fetchImpl,
+          signal: request.signal,
+        });
+        cache.invalidateByTag('public');
+        cache.invalidateByTag('auth');
+        cache.invalidateByTag('user-progress');
+        return { ok: true, labeled_slot_pr: labeled ? pr.number : null };
+      }
+      return { ok: true, ignored: true };
+    }
+
+    if (payload?.action !== 'closed' || !pr?.merged) {
+      return { ok: true, ignored: true };
+    }
     if (hasSlotAllocationLabel(pr)) {
       const matches = Number.isSafeInteger(repoId) && repoId > 0
         ? await service.rest(`domain_slots?select=*&github_repo_id=eq.${repoId}&limit=1`)

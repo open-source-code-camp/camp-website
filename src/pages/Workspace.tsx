@@ -81,6 +81,12 @@ function WorkspaceNav() {
 function FormError({ message }: { message: string }) {
   return message ? <div className='form-error' role='alert'>{message}</div> : null;
 }
+function syncSlotsFeedback(res?: Record<string, unknown> | void) {
+  const warnings = Array.isArray(res?.warnings)
+    ? res.warnings.filter((w): w is string => typeof w === 'string')
+    : [];
+  return warnings[0] || 'Slot status and PR templates synced with GitHub.';
+}
 function ProposalForm(
   { project, mentorPersonal = false, onDone, onCancel }: {
     project?: Project;
@@ -1243,10 +1249,12 @@ export function Dashboard() {
             onClick={async () => {
               setSlotBusyKey('sync');
               try {
-                await syncSlots(reviewDomain === 'all' ? undefined : (reviewDomain as DomainId));
+                const syncRes = await syncSlots(
+                  reviewDomain === 'all' ? undefined : (reviewDomain as DomainId),
+                );
                 read.reload();
                 mentorReviewRead.reload();
-                notify('Slot status synced with GitHub.');
+                notify(syncSlotsFeedback(syncRes));
               } catch (caught) {
                 notify(caught instanceof Error ? caught.message : 'Sync failed.');
               } finally {
@@ -1921,9 +1929,9 @@ export function Review() {
           onClick={async () => {
             setSlotBusyKey('sync');
             try {
-              await syncSlots(domain === 'all' ? undefined : (domain as DomainId));
+              const syncRes = await syncSlots(domain === 'all' ? undefined : (domain as DomainId));
               read.reload();
-              notify('Slot status synced with GitHub.');
+              notify(syncSlotsFeedback(syncRes));
             } catch (caught) {
               notify(caught instanceof Error ? caught.message : 'Sync failed.');
             } finally {
@@ -1977,8 +1985,10 @@ export function Review() {
             <GitPullRequest size={20} />
           </div>
           <p className='form-intro'>
-            Accepting a <code>slot-allocation</code> PR merges it on GitHub, makes the author Maintainer,
-            and closes only competing <code>slot-allocation</code> PRs.
+            Fork PRs checking <code>[x] slot-allocation</code> (or titled{' '}
+            <code>[slot-allocation]</code>) appear below automatically. Accepting a proposal merges
+            it on GitHub, makes the author Maintainer, and closes competing{' '}
+            <code>slot-allocation</code> PRs.
           </p>
           <div className='review-list'>
             {openSlots.map((slot) => (
