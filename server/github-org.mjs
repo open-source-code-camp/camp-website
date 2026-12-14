@@ -364,8 +364,38 @@ export async function removeRepoCollaborator({
   return res.ok || res.status === 404;
 }
 
+const DOMAIN_TEAM_META = {
+  'web-dev': {
+    slug: 'web-game-dev-mentors',
+    name: 'Web-Game-Dev-Mentors',
+    description: 'Responsible for reviewing Web & Game Development project proposals and mentoring participants.',
+    legacySlugs: ['web-dev-mentors', 'game-dev-mentors'],
+  },
+  'cp-dsa': {
+    slug: 'cp-dsa-mentors',
+    name: 'CP-DSA-Mentors',
+    description: 'Responsible for reviewing CP & DSA project proposals and mentoring participants.',
+    legacySlugs: [],
+  },
+  'ai-ml': {
+    slug: 'ai-ml-mentors',
+    name: 'AI-ML-Mentors',
+    description: 'Responsible for reviewing AI & Machine Learning project proposals and mentoring participants.',
+    legacySlugs: [],
+  },
+};
+
+function teamMetaForDomain(domainId) {
+  return DOMAIN_TEAM_META[domainId] || {
+    slug: `${domainId}-mentors`,
+    name: `${domainId}-mentors`,
+    description: `Domain mentors for ${domainId} repositories with write access.`,
+    legacySlugs: [],
+  };
+}
+
 export function teamSlugForDomain(domainId) {
-  return `${domainId}-mentors`;
+  return teamMetaForDomain(domainId).slug;
 }
 
 export async function ensureDomainMentorTeam({
@@ -375,7 +405,8 @@ export async function ensureDomainMentorTeam({
   fetchImpl = globalThis.fetch,
   signal,
 }) {
-  const slug = teamSlugForDomain(domainId);
+  const meta = teamMetaForDomain(domainId);
+  const slug = meta.slug;
   if (!token || !org) {
     return { ok: false, slug, status: 0, error: 'GITHUB_ORG_TOKEN is not configured.' };
   }
@@ -383,7 +414,28 @@ export async function ensureDomainMentorTeam({
     `https://api.github.com/orgs/${encodeURIComponent(org)}/teams/${encodeURIComponent(slug)}`,
     { headers: ghHeaders(token), signal: signal ?? AbortSignal.timeout(10_000) },
   );
-  if (existing.ok) return { ok: true, slug };
+  if (existing.ok) {
+    const team = await readJson(existing);
+    if (team?.name && team.name !== meta.name) {
+      const renamed = await fetchImpl(
+        `https://api.github.com/orgs/${encodeURIComponent(org)}/teams/${encodeURIComponent(slug)}`,
+        {
+          method: 'PATCH',
+          headers: { ...ghHeaders(token), 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: meta.name,
+            description: meta.description,
+          }),
+          signal: signal ?? AbortSignal.timeout(10_000),
+        },
+      ).catch(() => null);
+      if (renamed?.ok) {
+        const patched = await readJson(renamed);
+        return { ok: true, slug: patched?.slug || slug };
+      }
+    }
+    return { ok: true, slug: team?.slug || slug };
+  }
   if (existing.status !== 404) {
     const body = await readJson(existing);
     return {
@@ -393,12 +445,42 @@ export async function ensureDomainMentorTeam({
       error: body?.message || `Could not inspect org team ${slug} (${existing.status}).`,
     };
   }
+  for (const legacySlug of meta.legacySlugs) {
+    const legacy = await fetchImpl(
+      `https://api.github.com/orgs/${encodeURIComponent(org)}/teams/${encodeURIComponent(legacySlug)}`,
+      { headers: ghHeaders(token), signal: signal ?? AbortSignal.timeout(10_000) },
+    );
+    if (!legacy.ok) continue;
+    const renamed = await fetchImpl(
+      `https://api.github.com/orgs/${encodeURIComponent(org)}/teams/${encodeURIComponent(legacySlug)}`,
+      {
+        method: 'PATCH',
+        headers: { ...ghHeaders(token), 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: meta.name,
+          description: meta.description,
+        }),
+        signal: signal ?? AbortSignal.timeout(10_000),
+      },
+    );
+    if (renamed.ok) {
+      const patched = await readJson(renamed);
+      return { ok: true, slug: patched?.slug || slug };
+    }
+    const patchErr = await readJson(renamed);
+    return {
+      ok: false,
+      slug,
+      status: renamed.status,
+      error: patchErr?.message || `Could not rename org team ${legacySlug} to ${meta.name} (${renamed.status}).`,
+    };
+  }
   const created = await fetchImpl(`https://api.github.com/orgs/${encodeURIComponent(org)}/teams`, {
     method: 'POST',
     headers: { ...ghHeaders(token), 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      name: slug,
-      description: `Domain mentors for ${domainId} repositories with write access.`,
+      name: meta.name,
+      description: meta.description,
       privacy: 'closed',
     }),
     signal: signal ?? AbortSignal.timeout(10_000),

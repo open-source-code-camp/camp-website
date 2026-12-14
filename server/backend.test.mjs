@@ -4,6 +4,7 @@ import { createHmac } from 'node:crypto';
 import { createCache } from './cache.mjs';
 import { filterLeaderboardCatalog, filterProjectCatalog } from './filter.mjs';
 import { createCampHandler } from './handler.mjs';
+import { ensureDomainMentorTeam, teamSlugForDomain } from './github-org.mjs';
 
 test('cache supports TTL, stale-while-revalidate, singleflight, and generation-safe invalidation', async () => {
   let time = 1000;
@@ -85,7 +86,7 @@ test('in-memory catalog filtering matches search, domain, tech, and pagination',
       },
       {
         id: 'p3',
-        domain_id: 'game-dev',
+        domain_id: 'cp-dsa',
         title: 'Voxel Forge',
         description: 'Fast Rust voxel engine',
         tech_stack: ['Rust'],
@@ -180,8 +181,8 @@ test('backend handler serves searches from cache without hitting Supabase and in
     if (url.includes('/rest/v1/domains')) {
       return new Response(
         JSON.stringify([
-          { id: 'web-dev', name: 'Web Development', biome: 'Builder', description: 'Web', capacity: 12 },
-          { id: 'game-dev', name: 'Game Development', biome: 'Arcade', description: 'Game', capacity: 12 },
+          { id: 'web-dev', name: 'Web & Game Development', biome: 'Builder', description: 'Web & Game', capacity: 12 },
+          { id: 'cp-dsa', name: 'CP & DSA', biome: 'Algorithm', description: 'CP & DSA', capacity: 12 },
           { id: 'ai-ml', name: 'AI & Machine Learning', biome: 'Circuit', description: 'AI', capacity: 12 },
         ]),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -444,7 +445,7 @@ test('diagnostics route reports Supabase REST, RPC, auth, and service-role statu
   const fetchImpl = async (input) => {
     const url = String(input);
     if (url.includes('/rest/v1/domains')) {
-      return new Response(JSON.stringify([{ id: 'web-dev' }, { id: 'game-dev' }, { id: 'ai-ml' }]), {
+      return new Response(JSON.stringify([{ id: 'web-dev' }, { id: 'cp-dsa' }, { id: 'ai-ml' }]), {
         status: 200,
       });
     }
@@ -780,15 +781,15 @@ test('assign_mentor adds mentor to GitHub org team, grants write access to slot 
       accessUpdates.push(JSON.parse(String(init.body)));
       return new Response('null', { status: 200 });
     }
-    if (url === 'https://api.github.com/orgs/open-source-code-camp/teams/web-dev-mentors') {
+    if (url === 'https://api.github.com/orgs/open-source-code-camp/teams/web-game-dev-mentors') {
       if (teamForbidden) return new Response(JSON.stringify({ message: 'Resource not accessible by personal access token' }), { status: 403 });
-      return new Response(JSON.stringify({ slug: 'web-dev-mentors' }), { status: 200 });
+      return new Response(JSON.stringify({ slug: 'web-game-dev-mentors', name: 'Web-Game-Dev-Mentors' }), { status: 200 });
     }
-    if (url === 'https://api.github.com/orgs/open-source-code-camp/teams/web-dev-mentors/memberships/mentor-new') {
+    if (url === 'https://api.github.com/orgs/open-source-code-camp/teams/web-game-dev-mentors/memberships/mentor-new') {
       teamCalls.push(url);
       return new Response(JSON.stringify({ state: 'pending', role: 'member' }), { status: 200 });
     }
-    if (url.startsWith('https://api.github.com/orgs/open-source-code-camp/teams/web-dev-mentors/repos/')) {
+    if (url.startsWith('https://api.github.com/orgs/open-source-code-camp/teams/web-game-dev-mentors/repos/')) {
       teamCalls.push(`${url}:${init.body}`);
       return new Response(null, { status: 204 });
     }
@@ -820,7 +821,7 @@ test('assign_mentor adds mentor to GitHub org team, grants write access to slot 
   assert.equal(res1.status, 200);
   const body1 = await res1.json();
   assert.equal(body1.github_access.state, 'pending');
-  assert.equal(body1.github_access.team_slug, 'web-dev-mentors');
+  assert.equal(body1.github_access.team_slug, 'web-game-dev-mentors');
   assert.equal(body1.github_access.repos_synced, 2);
   assert.equal(teamCalls.filter((c) => c.includes('"permission":"push"')).length, 2);
   assert.equal(accessUpdates[0].p_state, 'pending');
@@ -872,8 +873,8 @@ test('get_my_dashboard auto-updates pending mentor invite to active and collects
             {
               user_id: 'mentor-1',
               domain_id: 'web-dev',
-              domain_name: 'Web Development',
-              github_team_slug: 'web-dev-mentors',
+              domain_name: 'Web & Game Development',
+              github_team_slug: 'web-game-dev-mentors',
               github_access_state: state,
               github_access_repos: 1,
               slots: [
@@ -906,7 +907,7 @@ test('get_my_dashboard auto-updates pending mentor invite to active and collects
     if (url.startsWith('https://api.github.com/search/issues?')) {
       return new Response(JSON.stringify({ items: [] }), { status: 200 });
     }
-    if (url === 'https://api.github.com/orgs/open-source-code-camp/teams/web-dev-mentors/memberships/camp-mentor') {
+    if (url === 'https://api.github.com/orgs/open-source-code-camp/teams/web-game-dev-mentors/memberships/camp-mentor') {
       return new Response(
         JSON.stringify({ state: inviteAccepted ? 'active' : 'pending', role: 'member' }),
         { status: 200 },
@@ -957,7 +958,7 @@ test('get_my_dashboard auto-updates pending mentor invite to active and collects
           {
             user_id: 'mentor-1',
             domain_id: 'web-dev',
-            github_team_slug: 'web-dev-mentors',
+            github_team_slug: 'web-game-dev-mentors',
             github_access_state: 'pending',
             github_access_repos: 1,
           },
@@ -998,7 +999,7 @@ test('get_my_dashboard auto-updates pending mentor invite to active and collects
   // Also verify membership webhook updates pending invite to active
   const hookPayload = JSON.stringify({
     action: 'added',
-    team: { slug: 'web-dev-mentors' },
+    team: { slug: 'web-game-dev-mentors' },
     member: { id: 2001, login: 'camp-mentor' },
   });
   const sig = 'sha256=' + createHmac('sha256', 'hook-secret').update(hookPayload).digest('hex');
@@ -1217,7 +1218,7 @@ test('personal mentor repo PR/issue fetch falls back to mentor token, avoids org
               user_id: 'mentor-1',
               domain_id: 'web-dev',
               domain_name: 'Web Development',
-              github_team_slug: 'web-dev-mentors',
+              github_team_slug: 'web-game-dev-mentors',
               github_access_state: 'active',
               github_access_repos: 0,
               slots: [],
@@ -1337,8 +1338,8 @@ test('CAMP_STAGE=testing locks endpoints behind Supabase camp_access_settings.pa
     if (url.includes('/rest/v1/domains')) {
       return new Response(
         JSON.stringify([
-          { id: 'web-dev', name: 'Web Development' },
-          { id: 'game-dev', name: 'Game Development' },
+          { id: 'web-dev', name: 'Web & Game Development' },
+          { id: 'cp-dsa', name: 'CP & DSA' },
           { id: 'ai-ml', name: 'AI & ML' },
         ]),
         { status: 200 },
@@ -1433,5 +1434,171 @@ test('CAMP_STAGE=testing locks endpoints behind Supabase camp_access_settings.pa
   });
   const hostedRes = await hostedHandler(new Request('https://camp.example/api/camp/bootstrap'));
   assert.equal(hostedRes.status, 200);
+});
+
+test('ensureDomainMentorTeam maps domains and auto-renames legacy Web-Dev-Mentors team', async () => {
+  assert.equal(teamSlugForDomain('web-dev'), 'web-game-dev-mentors');
+  assert.equal(teamSlugForDomain('cp-dsa'), 'cp-dsa-mentors');
+  assert.equal(teamSlugForDomain('ai-ml'), 'ai-ml-mentors');
+
+  const requests = [];
+  const fetchImpl = async (input, init = {}) => {
+    const url = String(input);
+    const method = init.method || 'GET';
+    requests.push({ method, url, body: init.body ? JSON.parse(String(init.body)) : null });
+    if (url.endsWith('/teams/web-game-dev-mentors') && method === 'GET') {
+      return new Response('{}', { status: 404 });
+    }
+    if (url.endsWith('/teams/web-dev-mentors') && method === 'GET') {
+      return new Response(JSON.stringify({ slug: 'web-dev-mentors', name: 'Web-Dev-Mentors' }), { status: 200 });
+    }
+    if (url.endsWith('/teams/web-dev-mentors') && method === 'PATCH') {
+      return new Response(JSON.stringify({ slug: 'web-game-dev-mentors', name: 'Web-Game-Dev-Mentors' }), { status: 200 });
+    }
+    if (url.endsWith('/teams/cp-dsa-mentors') && method === 'GET') {
+      return new Response('{}', { status: 404 });
+    }
+    if (url.endsWith('/orgs/open-source-code-camp/teams') && method === 'POST') {
+      return new Response(JSON.stringify({ slug: 'cp-dsa-mentors', name: 'CP-DSA-Mentors' }), { status: 201 });
+    }
+    return new Response('{}', { status: 500 });
+  };
+
+  const renamed = await ensureDomainMentorTeam({
+    org: 'open-source-code-camp',
+    token: 'gh-org-token',
+    domainId: 'web-dev',
+    fetchImpl,
+  });
+  assert.equal(renamed.ok, true);
+  assert.equal(renamed.slug, 'web-game-dev-mentors');
+  assert.equal(
+    requests.some((r) => r.method === 'PATCH' && r.url.endsWith('/teams/web-dev-mentors') && r.body?.name === 'Web-Game-Dev-Mentors'),
+    true,
+  );
+
+  const created = await ensureDomainMentorTeam({
+    org: 'open-source-code-camp',
+    token: 'gh-org-token',
+    domainId: 'cp-dsa',
+    fetchImpl,
+  });
+  assert.equal(created.ok, true);
+  assert.equal(created.slug, 'cp-dsa-mentors');
+  assert.equal(
+    requests.some((r) => r.method === 'POST' && r.body?.name === 'CP-DSA-Mentors'),
+    true,
+  );
+});
+
+test('score_pull_request validates score bounds, records PR score, and webhook ingests non-slot merged PRs', async () => {
+  const rpcCalls = [];
+  const upserts = [];
+  const prUuid = '55555555-5555-4555-8555-555555555555';
+  const fetchImpl = async (input, init = {}) => {
+    const url = String(input);
+    if (url.endsWith('/auth/v1/user')) {
+      return new Response(
+        JSON.stringify({
+          id: '11111111-1111-4111-8111-111111111111',
+          identities: [{ provider: 'github', identity_data: { sub: '2001' } }],
+        }),
+        { status: 200 },
+      );
+    }
+    if (url.includes('/rest/v1/profiles?select=github_id,username')) {
+      return new Response(JSON.stringify([{ github_id: 2001, username: 'camp-mentor' }]), { status: 200 });
+    }
+    if (url.endsWith('/rest/v1/rpc/check_api_rate_limit')) {
+      return new Response('null', { status: 200 });
+    }
+    if (url.endsWith('/rest/v1/rpc/score_pull_request')) {
+      const payload = JSON.parse(String(init.body));
+      rpcCalls.push(payload);
+      return new Response(JSON.stringify({ pull_request_id: payload.p_pull_request, score: payload.p_score }), { status: 200 });
+    }
+    if (url.includes('/rest/v1/projects?select=*&status=eq.approved')) {
+      return new Response(
+        JSON.stringify([
+          {
+            id: 'proj-approved-1',
+            github_repo_id: 77701,
+            approved_at: '2026-12-01T00:00:00Z',
+          },
+        ]),
+        { status: 200 },
+      );
+    }
+    if (url.includes('/rest/v1/camp_settings?select=*')) {
+      return new Response(JSON.stringify([{ starts_at: '2026-12-01T00:00:00Z', ends_at: null }]), { status: 200 });
+    }
+    if (url.includes('/rest/v1/pull_requests?on_conflict=github_repo_id,pr_number')) {
+      upserts.push(...JSON.parse(String(init.body)));
+      return new Response('null', { status: 201 });
+    }
+    return new Response('{}', { status: 500 });
+  };
+
+  const handler = createCampHandler({
+    env: {
+      SUPABASE_URL: 'https://example.supabase.co',
+      SUPABASE_ANON_KEY: 'anon-key',
+      SUPABASE_SERVICE_ROLE_KEY: 'service-role-key',
+      GITHUB_WEBHOOK_SECRET: 'hook-secret',
+    },
+    fetchImpl,
+  });
+
+  const invalidRes = await handler(
+    new Request('https://camp.example/api/camp/write', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'score_pull_request', pull_request_id: prUuid, score: 11, feedback: 'Bad' }),
+    }),
+  );
+  assert.equal(invalidRes.status, 400);
+
+  const validRes = await handler(
+    new Request('https://camp.example/api/camp/write', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'score_pull_request', pull_request_id: prUuid, score: 9, feedback: 'Solid PR' }),
+    }),
+  );
+  assert.equal(validRes.status, 200);
+  assert.equal(rpcCalls[0].p_score, 9);
+  assert.equal(rpcCalls[0].p_feedback, 'Solid PR');
+
+  const hookBody = JSON.stringify({
+    action: 'closed',
+    repository: { id: 77701, name: 'camp-app', owner: { login: 'open-source-code-camp' } },
+    pull_request: {
+      number: 18,
+      title: 'Add unit tests',
+      html_url: 'https://github.com/open-source-code-camp/camp-app/pull/18',
+      merged_at: '2026-12-16T10:00:00Z',
+      merged: true,
+      base: { repo: { id: 77701 } },
+      user: { id: 3001, login: 'student-dev', avatar_url: '' },
+      labels: [],
+    },
+  });
+  const sig = 'sha256=' + createHmac('sha256', 'hook-secret').update(hookBody).digest('hex');
+  const hookRes = await handler(
+    new Request('https://camp.example/api/webhooks/github', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-github-event': 'pull_request',
+        'x-hub-signature-256': sig,
+      },
+      body: hookBody,
+    }),
+  );
+  assert.equal(hookRes.status, 200);
+  const hookJson = await hookRes.json();
+  assert.equal(hookJson.recorded_contribution, 18);
+  assert.equal(upserts[0].pr_number, 18);
+  assert.equal(upserts[0].author_login, 'student-dev');
 });
 

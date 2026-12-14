@@ -10,6 +10,7 @@ import {
   Loading,
   PageHeading,
   Pagination,
+  QualityScoreBadge,
   ReadError,
   SyncStatus,
 } from '../components/UI';
@@ -46,9 +47,14 @@ export function Leaderboard() {
       <PageHeading
         eyebrow='Every block makes a difference'
         title='Look what we’re building together.'
-        description='A little recognition for registered camp builders. Every verified merge counts once, including work on your own project.'
+        description='Participant rankings combine mentor quality scores (0–10 per merged PR) across verified contributions. Domain mentors are excluded from student rankings.'
       />
       <div className='community-stats'>
+        <div>
+          <Award />
+          <strong>{stats?.quality_score ?? '—'}</strong>
+          <span>total quality points</span>
+        </div>
         <div>
           <GitPullRequest />
           <strong>{stats?.merged_prs ?? '—'}</strong>
@@ -96,9 +102,9 @@ export function Leaderboard() {
         </select>
       </div>
       <p className='sample-note'>
-        {preview ? 'These are illustrative preview contributions. ' : ''}Ranks are calculated before
-        search and pagination. Tied totals share a rank. Milestones always reflect the whole camp.
-        Contributions made before joining attach to your account when you sign in with GitHub.
+        {preview ? 'These are illustrative preview contributions. ' : ''}Ranks prioritize total
+        mentor quality score first (0–10 per merged PR), then average quality and merged PR count.
+        Unreviewed PRs start at 0 points until scored by a mentor. Mentors are excluded.
       </p>
       {read.error
         ? <ReadError message={read.error} retry={read.reload} />
@@ -112,6 +118,8 @@ export function Leaderboard() {
                 <tr>
                   <th>Rank</th>
                   <th>Builder</th>
+                  <th>Quality Score</th>
+                  <th>Avg Quality</th>
                   <th>Merged PRs</th>
                   <th>Projects</th>
                   <th>Camp milestones</th>
@@ -130,6 +138,14 @@ export function Leaderboard() {
                         <Avatar username={row.username} avatarUrl={row.avatar_url} />
                         <strong>{row.username}</strong>
                       </Link>
+                    </td>
+                    <td>
+                      <strong>{row.quality_score ?? 0}</strong>
+                    </td>
+                    <td>
+                      {typeof row.avg_quality === 'number'
+                        ? `${row.avg_quality}/10`
+                        : <span className='muted'>Pending</span>}
                     </td>
                     <td>{row.merged_prs}</td>
                     <td>{row.projects_count}</td>
@@ -175,8 +191,9 @@ export function Leaderboard() {
           <h3>Small steps deserve a little celebration.</h3>
           <p>
             Earn First Block with your first merged PR, Getting Crafty with five, and World Explorer
-            by contributing to three projects. This board measures activity; it does not determine
-            prize eligibility or code quality.
+            by contributing to three projects. Official weekly challenge winners and Hacksagon Finals
+            selections consider mentor quality scores (0–10), originality, and problem-solving—not
+            PR counts alone.
           </p>
         </div>
       </div>
@@ -243,6 +260,11 @@ export function Contributor() {
       )}
       <div className='community-stats'>
         <div>
+          <Award />
+          <strong>{summary.quality_score ?? 0}</strong>
+          <span>total quality points</span>
+        </div>
+        <div>
           <GitPullRequest />
           <strong>{summary.merged_prs}</strong>
           <span>merged pull requests</span>
@@ -282,7 +304,11 @@ export function Contributor() {
                       <Link to={`/projects/${c.project_id}`}>{c.project_title}</Link> ·{' '}
                       {formatDate(c.merged_at)}
                     </p>
+                    {c.quality_feedback && (
+                      <p className='feedback-note'>Mentor note: {c.quality_feedback}</p>
+                    )}
                   </div>
+                  <QualityScoreBadge score={c.quality_score} />
                 </div>
               ))}
             </div>

@@ -1212,42 +1212,74 @@ export function createCampHandler({
     }
     const pr = payload?.pull_request;
     const repo = payload?.repository;
-    if (
-      payload?.action !== 'closed' || !pr?.merged || !hasSlotAllocationLabel(pr) || !repo
-    ) {
+    if (payload?.action !== 'closed' || !pr?.merged || !repo) {
       return { ok: true, ignored: true };
     }
 
     const service = createServiceClient(config, fetchImpl, request.signal);
     const repoId = Number(repo.id);
-    const matches = Number.isSafeInteger(repoId) && repoId > 0
-      ? await service.rest(`domain_slots?select=*&github_repo_id=eq.${repoId}&limit=1`)
-      : await service.rest(
-        `domain_slots?select=*&repo_owner=eq.${encodeURIComponent(String(repo.owner?.login || ''))}&repo_name=eq.${encodeURIComponent(String(repo.name || ''))}&limit=1`,
-      );
-    const slot = Array.isArray(matches) ? matches[0] : null;
-    if (!slot) return { ok: true, ignored: true };
-    if (slot.status === 'booked') return { ok: true, already_booked: true };
-
-    try {
-      const result = await finalizeSlotBooking({
-        config,
-        service,
-        slot,
-        pull: pr,
-        fetchImpl,
-        signal: request.signal,
-      });
-      cache.invalidateByTag('public');
-      cache.invalidateByTag('auth');
-      cache.invalidateByTag('user-progress');
-      return { ok: true, booked: result };
-    } catch (error) {
-      if (error instanceof WriteHttpError && error.status === 409) {
-        return { ok: true, already_booked: true };
+    if (hasSlotAllocationLabel(pr)) {
+      const matches = Number.isSafeInteger(repoId) && repoId > 0
+        ? await service.rest(`domain_slots?select=*&github_repo_id=eq.${repoId}&limit=1`)
+        : await service.rest(
+          `domain_slots?select=*&repo_owner=eq.${encodeURIComponent(String(repo.owner?.login || ''))}&repo_name=eq.${encodeURIComponent(String(repo.name || ''))}&limit=1`,
+        );
+      const slot = Array.isArray(matches) ? matches[0] : null;
+      if (slot) {
+        if (slot.status === 'booked') return { ok: true, already_booked: true };
+        try {
+          const result = await finalizeSlotBooking({
+            config,
+            service,
+            slot,
+            pull: pr,
+            fetchImpl,
+            signal: request.signal,
+          });
+          cache.invalidateByTag('public');
+          cache.invalidateByTag('auth');
+          cache.invalidateByTag('user-progress');
+          return { ok: true, booked: result };
+        } catch (error) {
+          if (error instanceof WriteHttpError && error.status === 409) {
+            return { ok: true, already_booked: true };
+          }
+          throw error;
+        }
       }
-      throw error;
     }
+
+    const projectQuery = Number.isSafeInteger(repoId) && repoId > 0
+      ? `projects?select=*&status=eq.approved&github_repo_id=eq.${repoId}&limit=1`
+      : `projects?select=*&status=eq.approved&repo_owner=eq.${encodeURIComponent(String(repo.owner?.login || ''))}&repo_name=eq.${encodeURIComponent(String(repo.name || ''))}&limit=1`;
+    const [matchedProjects, settingsRows] = await Promise.all([
+      service.rest(projectQuery).catch(() => []),
+      service.rest('camp_settings?select=*&id=eq.true&limit=1').catch(() => []),
+    ]);
+    const project = Array.isArray(matchedProjects) ? matchedProjects[0] : null;
+    const settings = Array.isArray(settingsRows) ? settingsRows[0] : settingsRows;
+    if (!project || !settings) {
+      return { ok: true, ignored: true };
+    }
+    let row = null;
+    try {
+      row = contributionFromPull(pr, project, settings);
+    } catch {
+      row = null;
+    }
+    if (!row) {
+      return { ok: true, ignored: true };
+    }
+    await service.rest('pull_requests?on_conflict=github_repo_id,pr_number', {
+      method: 'POST',
+      headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+      body: JSON.stringify([row]),
+    });
+    cache.invalidateByTag('public');
+    cache.invalidateByTag('leaderboard');
+    cache.invalidateByTag('auth');
+    cache.invalidateByTag('user-progress');
+    return { ok: true, recorded_contribution: row.pr_number, project_id: project.id };
   }
 
   return async function handleRequest(request, runtimeEnv = defaultEnv, ctx = {}) {

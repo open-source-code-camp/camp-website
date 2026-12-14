@@ -79,7 +79,7 @@ function SitePasscodeGate({
           <CampMark />
           <span>
             OPEN SOURCE<span>
-              CODE CAMP<span className='brand-year'>’26</span>
+              CODE CAMP <span className='brand-year'>2.0</span>
             </span>
           </span>
         </div>
@@ -215,6 +215,14 @@ export default function App() {
       return (
         <main className='container page testing-gate-wrap'>
           <div className='panel testing-gate-panel'>
+            <div className='brand' style={{ marginBottom: '0.75rem' }}>
+              <CampMark />
+              <span>
+                OPEN SOURCE<span>
+                  CODE CAMP <span className='brand-year'>2.0</span>
+                </span>
+              </span>
+            </div>
             <h1>Waking up camp server…</h1>
             <p className='form-intro'>
               The backend is starting from sleep (first visit on Render free tier can take 20–45
@@ -237,6 +245,14 @@ export default function App() {
     return (
       <main className='container page testing-gate-wrap'>
         <div className='panel testing-gate-panel'>
+          <div className='brand' style={{ marginBottom: '0.75rem' }}>
+            <CampMark />
+            <span>
+              OPEN SOURCE<span>
+                CODE CAMP <span className='brand-year'>2.0</span>
+              </span>
+            </span>
+          </div>
           <h1>Camp backend is waking up</h1>
           <p className='form-intro' role='alert'>{backendUnreachable}</p>
           <div className='form-actions'>

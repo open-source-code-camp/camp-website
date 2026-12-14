@@ -271,14 +271,24 @@ textarea:focus-visible {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  background: #f8faf8;
+  border: 1px solid #d5e2d7;
+  border-radius: 7px;
+  padding: 3px;
+  overflow: hidden;
+  flex-shrink: 0;
 }
+.camp-mark img,
 .camp-mark svg {
   width: 100%;
   height: 100%;
+  object-fit: contain;
 }
 .camp-mark.small {
-  width: 31px;
-  height: 31px;
+  width: 30px;
+  height: 30px;
+  padding: 2px;
+  border-radius: 6px;
 }
 .brand > span:last-child {
   font-size: .68rem;
@@ -731,6 +741,12 @@ textarea:focus-visible {
   font-size: 2.6rem;
   color: #eaebeb;
 }
+.section-heading-note {
+  margin-top: 10px;
+  font-size: .875rem;
+  color: #a8b0ae;
+  line-height: 1.7;
+}
 .biome-grid {
   display: grid;
   grid-template-columns: repeat(3,1fr);
@@ -760,7 +776,7 @@ textarea:focus-visible {
   border-color: var(--accent);
   color: inherit;
 }
-.biome-card.game-dev {
+.biome-card.cp-dsa {
   background: linear-gradient(140deg, #26362a, #1b281f);
   border-color: #435d42;
 }
@@ -785,7 +801,7 @@ textarea:focus-visible {
   color: #e4aa91;
   border-radius: 2px;
 }
-.game-dev .domain-icon {
+.cp-dsa .domain-icon {
   background: #344a30;
   border-color: #617d4a;
   color: var(--sage);
@@ -800,7 +816,7 @@ textarea:focus-visible {
   letter-spacing: .13em;
   color: #ce9f8a;
 }
-.game-dev .biome-index {
+.cp-dsa .biome-index {
   color: #b0c49b;
 }
 .ai-ml .biome-index {
@@ -813,7 +829,7 @@ textarea:focus-visible {
   color: #edd5be;
   margin-bottom: 3px;
 }
-.game-dev h3 {
+.cp-dsa h3 {
   color: #d7e7c2;
 }
 .ai-ml h3 {
@@ -824,7 +840,7 @@ textarea:focus-visible {
   color: #d2a48b;
   margin-bottom: 13px;
 }
-.game-dev .biome-domain {
+.cp-dsa .biome-domain {
   color: #b0c69a;
 }
 .ai-ml .biome-domain {
@@ -847,7 +863,7 @@ textarea:focus-visible {
   color: #dfbaa0;
   white-space: nowrap;
 }
-.game-dev .biome-bottom {
+.cp-dsa .biome-bottom {
   border-color: #42593b;
   color: #c2d3ac;
 }
@@ -861,7 +877,7 @@ textarea:focus-visible {
   background: var(--accent);
   display: inline-block;
 }
-.game-dev .slot-indicator {
+.cp-dsa .slot-indicator {
   background: var(--sage);
 }
 .ai-ml .slot-indicator {
@@ -907,7 +923,7 @@ textarea:focus-visible {
   background: radial-gradient(ellipse at 50% 40%, #4a5c47, #273b30);
   border-bottom: 1px solid #435841;
 }
-.game-dev .project-cover {
+.cp-dsa .project-cover {
   background: radial-gradient(ellipse at 50% 40%, #5c6948, #303e2d);
 }
 .ai-ml .project-cover {
@@ -1436,7 +1452,7 @@ textarea:focus-visible {
 .domain-label.ai-ml {
   color: #c4b2df;
 }
-.domain-label.game-dev {
+.domain-label.cp-dsa {
   color: #d9bf83;
 }
 .owner-line {
@@ -1488,7 +1504,7 @@ textarea:focus-visible {
 .detail-art.ai-ml {
   background: #373349;
 }
-.detail-art.game-dev {
+.detail-art.cp-dsa {
   background: #44442d;
 }
 .project-stats > div {
@@ -3982,7 +3998,7 @@ select {
   border-color: #66503e;
   color: #e3b494;
 }
-.game-dev .tags > span {
+.cp-dsa .tags > span {
   background: #283725;
   border-color: #4f6642;
   color: #bfd3a5;
@@ -3995,7 +4011,7 @@ select {
 .domain-label.web-dev {
   color: var(--accent);
 }
-.domain-label.game-dev {
+.domain-label.cp-dsa {
   color: var(--sage);
 }
 .domain-label.ai-ml {

@@ -3,24 +3,64 @@ import type { Contribution, ContributionSummary, Project } from '../types.ts';
 export { parseRepository, safeExternalUrl } from '../../server/validation.mjs';
 
 export function summarize(contributions: Contribution[]): ContributionSummary[] {
-  const users = new Map<number, { username: string; prs: Set<string>; projects: Set<string> }>();
+  const users = new Map<
+    number,
+    {
+      username: string;
+      prs: Map<string, { projectId: string; qualityScore: number | null }>;
+      projects: Set<string>;
+    }
+  >();
   for (const item of contributions) {
-    const row = users.get(item.github_user_id) ??
-      { username: item.author_login, prs: new Set(), projects: new Set() };
+    const row = users.get(item.github_user_id) ?? {
+      username: item.author_login,
+      prs: new Map(),
+      projects: new Set(),
+    };
     row.username = item.author_login;
-    row.prs.add(`${item.github_repo_id}:${item.pr_number}`);
+    const prKey = `${item.github_repo_id}:${item.pr_number}`;
+    const existing = row.prs.get(prKey);
+    const score = typeof item.quality_score === 'number' ? item.quality_score : null;
+    if (!existing || (score !== null && existing.qualityScore === null)) {
+      row.prs.set(prKey, { projectId: item.project_id, qualityScore: score });
+    }
     row.projects.add(item.project_id);
     users.set(item.github_user_id, row);
   }
-  return [...users.entries()].map(([id, row]) => ({
-    github_id: id,
-    username: row.username,
-    merged_prs: row.prs.size,
-    projects_count: row.projects.size,
-  })).sort((a, b) => b.merged_prs - a.merged_prs || a.username.localeCompare(b.username));
+  return [...users.entries()].map(([id, row]) => {
+    let qualityScore = 0;
+    let scoredPrs = 0;
+    for (const entry of row.prs.values()) {
+      if (entry.qualityScore !== null) {
+        qualityScore += entry.qualityScore;
+        scoredPrs += 1;
+      }
+    }
+    const avgQuality = scoredPrs > 0 ? Math.round((qualityScore / scoredPrs) * 10) / 10 : null;
+    return {
+      github_id: id,
+      username: row.username,
+      merged_prs: row.prs.size,
+      projects_count: row.projects.size,
+      quality_score: qualityScore,
+      scored_prs: scoredPrs,
+      avg_quality: avgQuality,
+    };
+  }).sort((a, b) =>
+    (b.quality_score ?? 0) - (a.quality_score ?? 0) ||
+    (b.avg_quality ?? 0) - (a.avg_quality ?? 0) ||
+    (b.scored_prs ?? 0) - (a.scored_prs ?? 0) ||
+    b.merged_prs - a.merged_prs ||
+    a.username.localeCompare(b.username)
+  );
 }
 export const rankAt = (rows: ContributionSummary[], index: number) =>
-  rows.findIndex((row) => row.merged_prs === rows[index].merged_prs) + 1;
+  rows.findIndex((row) =>
+    (row.quality_score ?? 0) === (rows[index].quality_score ?? 0) &&
+    (row.avg_quality ?? 0) === (rows[index].avg_quality ?? 0) &&
+    (row.scored_prs ?? 0) === (rows[index].scored_prs ?? 0) &&
+    row.merged_prs === rows[index].merged_prs
+  ) + 1;
 export const badgesFor = (summary?: ContributionSummary) => [
   {
     name: 'First block',

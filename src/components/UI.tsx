@@ -16,23 +16,19 @@ import { useCamp } from '../context/CampContext';
 import { World } from './World';
 import { formatDate, statusLabel } from '../lib/rules';
 import { PixelItem } from './PixelItem';
+import osccLogo from '../Images/OSCClogo.png';
 
 export function CampMark({ small = false }: { small?: boolean }) {
   return (
     <span className={`camp-mark ${small ? 'small' : ''}`} aria-hidden='true'>
-      <svg viewBox='0 0 40 40'>
-        <path d='m5 12 15-8 15 8-15 8Z' fill='#95e29d' />
-        <path d='M5 12v16l15 9V20Z' fill='#c38956' />
-        <path d='m20 20 15-8v16l-15 9Z' fill='#815632' />
-        <path d='m14 8 6-3 6 3-6 4Z' fill='#d4f0a4' />
-      </svg>
+      <img src={osccLogo} alt='' />
     </span>
   );
 }
 export const DomainIcon = ({ id, size = 20 }: { id: DomainId; size?: number }) =>
   id === 'web-dev'
     ? <PixelItem name='table' size={size} />
-    : id === 'game-dev'
+    : id === 'cp-dsa'
     ? <PixelItem name='sword' size={size} />
     : <PixelItem name='potion' size={size} />;
 export function Eyebrow({ children }: { children: ReactNode }) {
@@ -147,7 +143,7 @@ export function ProjectCard({ project }: { project: Project }) {
           <PixelItem
             name={project.domain_id === 'web-dev'
               ? 'table'
-              : project.domain_id === 'game-dev'
+              : project.domain_id === 'cp-dsa'
               ? 'sword'
               : 'potion'}
             size={34}
@@ -347,6 +343,96 @@ export function SyncStatus({ health }: { health: SyncHealth }) {
     </div>
   );
 }
+export function QualityScoreBadge(
+  { score, compact = false }: { score?: number | null; compact?: boolean },
+) {
+  if (score === null || score === undefined) {
+    return (
+      <span className='quality-badge quality-pending'>
+        {compact ? 'Pending review' : 'Pending quality score'}
+      </span>
+    );
+  }
+  const tier = score === 0 ? 'zero' : score >= 8 ? 'high' : 'mid';
+  const label = score === 0 ? (compact ? '0/10' : '0/10 · Invalid / spam') : `Quality: ${score}/10`;
+  return (
+    <span className={`quality-badge quality-${tier}`}>
+      {compact && score > 0 ? `${score}/10` : label}
+    </span>
+  );
+}
+
+export function PrScoreForm({
+  pullRequestId,
+  initialScore,
+  initialFeedback = '',
+  onSave,
+}: {
+  pullRequestId: string;
+  initialScore?: number | null;
+  initialFeedback?: string;
+  onSave: (pullRequestId: string, score: number, feedback: string) => Promise<void>;
+}) {
+  const [score, setScore] = useState<string>(
+    typeof initialScore === 'number' ? String(initialScore) : '8',
+  );
+  const [feedback, setFeedback] = useState(initialFeedback);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    setScore(typeof initialScore === 'number' ? String(initialScore) : '8');
+  }, [initialScore, pullRequestId]);
+  useEffect(() => {
+    setFeedback(initialFeedback);
+  }, [initialFeedback, pullRequestId]);
+
+  return (
+    <form
+      className='pr-score-form'
+      onSubmit={async (e) => {
+        e.preventDefault();
+        setBusy(true);
+        try {
+          await onSave(pullRequestId, Number(score), feedback);
+        } finally {
+          setBusy(false);
+        }
+      }}
+    >
+      <select
+        aria-label='PR quality score'
+        value={score}
+        onChange={(e) => setScore(e.target.value)}
+        disabled={busy}
+      >
+        <option value='10'>10 — Exceptional</option>
+        <option value='9'>9 — Excellent</option>
+        <option value='8'>8 — Very good</option>
+        <option value='7'>7 — Good</option>
+        <option value='6'>6 — Solid</option>
+        <option value='5'>5 — Fair</option>
+        <option value='4'>4 — Needs polish</option>
+        <option value='3'>3 — Minimal</option>
+        <option value='2'>2 — Very minimal</option>
+        <option value='1'>1 — Trivial</option>
+        <option value='0'>0 — Invalid / spam</option>
+      </select>
+      <input
+        type='text'
+        aria-label='Mentor feedback note'
+        placeholder='Short quality feedback (optional)'
+        maxLength={1000}
+        value={feedback}
+        onChange={(e) => setFeedback(e.target.value)}
+        disabled={busy}
+      />
+      <button type='submit' className='button secondary small-button' disabled={busy}>
+        {busy ? 'Saving…' : typeof initialScore === 'number' ? 'Update score' : 'Save score'}
+      </button>
+    </form>
+  );
+}
+
 export function ProjectRepoStats({ project }: { project: Project }) {
   const { preview } = useCamp();
   const hasStars = typeof project.stars_count === 'number',

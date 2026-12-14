@@ -1,4 +1,14 @@
-export type DomainId = 'game-dev' | 'web-dev' | 'ai-ml';
+export type DomainId = 'web-dev' | 'cp-dsa' | 'ai-ml';
+
+const DOMAIN_TEAM_SLUGS: Record<DomainId, string> = {
+  'web-dev': 'web-game-dev-mentors',
+  'cp-dsa': 'cp-dsa-mentors',
+  'ai-ml': 'ai-ml-mentors',
+};
+
+export function teamSlugForDomain(domainId: DomainId | string): string {
+  return DOMAIN_TEAM_SLUGS[domainId as DomainId] || `${domainId}-mentors`;
+}
 export type ProjectStatus = 'pending' | 'changes_requested' | 'approved' | 'rejected';
 export type ProjectSourceType = 'org_slot' | 'mentor_personal';
 export type ReviewDecision = Exclude<ProjectStatus, 'pending'>;
@@ -84,12 +94,19 @@ export interface Contribution {
   title: string;
   html_url: string;
   merged_at: string;
+  quality_score?: number | null;
+  quality_feedback?: string;
+  quality_scored_at?: string | null;
+  quality_scored_by?: string | null;
 }
 export interface ContributionSummary {
   github_id: number;
   username: string;
   merged_prs: number;
   projects_count: number;
+  quality_score?: number;
+  scored_prs?: number;
+  avg_quality?: number | null;
 }
 export interface CampSettings {
   id: boolean;
@@ -313,9 +330,18 @@ export interface LeaderboardEntry extends ContributionSummary {
   avatar_url: string;
   global_merged_prs: number;
   global_projects_count: number;
+  global_quality_score?: number;
+  global_scored_prs?: number;
+  global_avg_quality?: number | null;
 }
 export interface LeaderboardResult extends PageResult<LeaderboardEntry> {
-  stats: { merged_prs: number; contributors: number; projects: number };
+  stats: {
+    merged_prs: number;
+    quality_score?: number;
+    scored_prs?: number;
+    contributors: number;
+    projects: number;
+  };
   sync: SyncHealth;
 }
 export interface ProjectDetailsResult {
@@ -350,9 +376,30 @@ export interface MentorDashboardAssignment extends MentorAssignment {
   domain_name: string;
   slots: MentorDashboardSlot[];
 }
+export interface MentorMergedPr {
+  id: string;
+  project_id: string;
+  project_title: string;
+  domain_id: DomainId;
+  repo_owner: string;
+  repo_name: string;
+  repo_url: string;
+  source_type?: ProjectSourceType;
+  pr_number: number;
+  github_user_id: number;
+  author_login: string;
+  author_avatar: string;
+  title: string;
+  html_url: string;
+  merged_at: string;
+  quality_score?: number | null;
+  quality_feedback?: string;
+  quality_scored_at?: string | null;
+}
 export interface DashboardResult {
   projects: Project[];
   mentored_projects?: Project[];
+  mentor_merged_prs?: MentorMergedPr[];
   reviews: ProjectReview[];
   contributions: Activity[];
   daily_contributions?: DailyContribution[];

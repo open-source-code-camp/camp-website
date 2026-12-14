@@ -23,6 +23,8 @@ import {
   ProjectCard,
   ProjectRepoStats,
   ProjectThumbnail,
+  PrScoreForm,
+  QualityScoreBadge,
   ReadError,
   Status,
 } from '../components/UI';
@@ -195,7 +197,7 @@ export function Projects() {
 }
 export function ProjectDetails() {
   const { id } = useParams();
-  const { data, preview } = useCamp();
+  const { data, preview, user, role, scorePullRequest, notify } = useCamp();
   const [page, setPage] = useState(1);
   useEffect(() => setPage(1), [id]);
   const read = useCampRead('get_project_details', { p_project: id, p_page: page }, Boolean(id));
@@ -220,6 +222,14 @@ export function ProjectDetails() {
   }
   const domain = data.domains.find((d) => d.id === project.domain_id)!;
   const contributions = read.data?.contributions || [];
+  const canScoreProject = Boolean(
+    user && (
+      role === 'admin' ||
+      data.mentors.some((m) => m.user_id === user.id && m.domain_id === project.domain_id) ||
+      project.mentor_id === user.id ||
+      (project.owner_id === user.id && project.source_type === 'mentor_personal')
+    ),
+  );
   const deployment = safeExternalUrl(project.deployment_url);
   const maintainer = project.owner_display_name || project.owner_username || project.repo_owner;
   const mentor = project.mentor_display_name || project.mentor_username;
@@ -310,21 +320,46 @@ export function ProjectDetails() {
             {contributions.length
               ? (
                 <div className='activity-list'>
-                  {contributions.map((c) => (
-                    <div className='activity-item' key={c.id}>
-                      <GitPullRequest size={18} />
-                      <div>
-                        {!preview && c.html_url
-                          ? <External href={c.html_url}>{c.title}</External>
-                          : <strong>{c.title}</strong>}
-                        <p>
-                          <Link to={`/contributors/${c.author_login}`}>@{c.author_login}</Link>{' '}
-                          · #{c.pr_number} · {formatDate(c.merged_at)}
-                        </p>
+                  {contributions.map((c) => {
+                    const canScorePr = canScoreProject && user && c.github_user_id !== user.github_id;
+                    return (
+                      <div className='activity-item activity-item-scored' key={c.id}>
+                        <GitPullRequest size={18} />
+                        <div className='activity-item-body'>
+                          <div className='activity-item-head'>
+                            {!preview && c.html_url
+                              ? <External href={c.html_url}>{c.title}</External>
+                              : <strong>{c.title}</strong>}
+                            <QualityScoreBadge score={c.quality_score} />
+                          </div>
+                          <p>
+                            <Link to={`/contributors/${c.author_login}`}>@{c.author_login}</Link>{' '}
+                            · #{c.pr_number} · {formatDate(c.merged_at)}
+                          </p>
+                          {c.quality_feedback && (
+                            <p className='feedback-note'>Mentor note: {c.quality_feedback}</p>
+                          )}
+                          {canScorePr && (
+                            <PrScoreForm
+                              pullRequestId={c.id}
+                              initialScore={c.quality_score}
+                              initialFeedback={c.quality_feedback || ''}
+                              onSave={async (pullRequestId, score, feedback) => {
+                                try {
+                                  await scorePullRequest(pullRequestId, score, feedback);
+                                  notify(`Saved quality score (${score}/10).`);
+                                  read.reload();
+                                } catch (caught) {
+                                  notify(caught instanceof Error ? caught.message : 'Could not save score.');
+                                }
+                              }}
+                            />
+                          )}
+                        </div>
+                        <CheckCircle2 size={15} />
                       </div>
-                      <CheckCircle2 size={15} />
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )
               : (

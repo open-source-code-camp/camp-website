@@ -51,7 +51,7 @@ assert.equal(
   'Exactly one simultaneous final-slot approval must succeed.',
 );
 assert.equal(
-  query("select count(*) from public.projects where domain_id='game-dev' and status='approved'"),
+  query("select count(*) from public.projects where domain_id='cp-dsa' and status='approved'"),
   '1',
 );
 const failure = results.find((r) => r.status === 'rejected');

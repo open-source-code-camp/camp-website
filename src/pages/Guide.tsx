@@ -72,15 +72,15 @@ const lessons = [
     linkText: 'Understand pull requests',
   },
   {
-    title: 'Bring your own world to camp',
+    title: 'Claim a slot or join weekly rounds',
     icon: Rocket,
-    duration: 'For project owners',
+    duration: 'Phase 1 & Phase 2 workflow',
     text:
-      'Start with a useful, manageable idea. Your repository stays in your personal account. Mentors review the proposal; you and your maintainers review contributions on GitHub.',
+      'During Phase 1 (Dec 15–19, 2026), submit a slot-booking PR on an open domain repo. Selected PRs are merged on Dec 20 to grant maintainer access; all other contributors collaborate across the three weekly challenge rounds via standard Pull Requests.',
     steps: [
-      'Create a public repository with a README and an appropriate open-source license.',
-      'Describe the problem, technologies, and contribution opportunities.',
-      'Submit the repository in My Camp and respond to mentor feedback.',
+      'Dec 15–19: Explore domain repos and submit a qualifying slot-booking PR if applying for maintainer access.',
+      'Dec 22 – Jan 12: Submit original PRs for Weekly Challenge Rounds 1, 2, and 3 before each weekly deadline.',
+      'Follow every repository’s README, CONTRIBUTING guide, and mentor feedback.',
     ],
     link:
       'https://docs.github.com/en/communities/setting-up-your-project-for-healthy-contributions/setting-guidelines-for-repository-contributors',

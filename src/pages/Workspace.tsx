@@ -30,6 +30,8 @@ import {
   PageHeading,
   Pagination,
   ProjectRepoStats,
+  PrScoreForm,
+  QualityScoreBadge,
   ReadError,
   SignInPanel,
   Status,
@@ -37,21 +39,23 @@ import {
 import { CampApiError } from '../lib/camp-api';
 import { badgesFor, formatDate, safeExternalUrl } from '../lib/rules';
 import { useCampRead } from '../lib/use-camp-read';
-import type {
-  AddMentorProjectResult,
-  DashboardResult,
-  Domain,
-  DomainId,
-  InspectedRepoDetails,
-  MentorDashboardAssignment,
-  MentorRepoOpenIssue,
-  MentorRepoOpenPr,
-  MentorTokenRequiredRepo,
-  PortalView,
-  Project,
-  ProposalInput,
-  ReviewDecision,
-  Role,
+import {
+  type AddMentorProjectResult,
+  type DashboardResult,
+  type Domain,
+  type DomainId,
+  type InspectedRepoDetails,
+  type MentorDashboardAssignment,
+  type MentorMergedPr,
+  type MentorRepoOpenIssue,
+  type MentorRepoOpenPr,
+  type MentorTokenRequiredRepo,
+  type PortalView,
+  type Project,
+  type ProposalInput,
+  type ReviewDecision,
+  type Role,
+  teamSlugForDomain,
 } from '../types';
 
 function WorkspaceNav() {
@@ -660,7 +664,7 @@ function MentorAccessPanel({
               <div>
                 <strong>
                   {assignment.domain_name} · Team{' '}
-                  <code>@{assignment.github_team_slug || `${assignment.domain_id}-mentors`}</code>
+                  <code>@{assignment.github_team_slug || teamSlugForDomain(assignment.domain_id)}</code>
                 </strong>
                 <p>
                   {state === 'pending'
@@ -877,6 +881,106 @@ function MentorOpenPrsPanel({
   );
 }
 
+function MentorMergedPrsPanel({
+  prs,
+  preview,
+  onScorePr,
+}: {
+  prs: MentorMergedPr[];
+  preview: boolean;
+  onScorePr: (pullRequestId: string, score: number, feedback: string) => Promise<void>;
+}) {
+  const [tab, setTab] = useState<'unscored' | 'scored' | 'all'>('unscored');
+  const unscoredCount = prs.filter((p) => typeof p.quality_score !== 'number').length;
+  const scoredCount = prs.length - unscoredCount;
+  const filtered = prs.filter((p) =>
+    tab === 'unscored'
+      ? typeof p.quality_score !== 'number'
+      : tab === 'scored'
+      ? typeof p.quality_score === 'number'
+      : true
+  );
+  return (
+    <section className='panel' style={{ marginBottom: '1.5rem' }}>
+      <div className='panel-title'>
+        <div>
+          <h2>Merged PRs to score ({unscoredCount} pending)</h2>
+          <p className='sync-note'>
+            Rate each merged pull request (0–10) to combine code quality with contribution rankings.
+          </p>
+        </div>
+        <div className='view-toggle' role='group' aria-label='Filter merged pull requests'>
+          <button
+            type='button'
+            className={tab === 'unscored' ? 'active' : ''}
+            onClick={() => setTab('unscored')}
+          >
+            Needs score ({unscoredCount})
+          </button>
+          <button
+            type='button'
+            className={tab === 'scored' ? 'active' : ''}
+            onClick={() => setTab('scored')}
+          >
+            Scored ({scoredCount})
+          </button>
+          <button
+            type='button'
+            className={tab === 'all' ? 'active' : ''}
+            onClick={() => setTab('all')}
+          >
+            All ({prs.length})
+          </button>
+        </div>
+      </div>
+      {filtered.length > 0
+        ? (
+          <div className='activity-list'>
+            {filtered.map((pr) => (
+              <div className='slot-pr-item slot-pr-item-scored' key={pr.id}>
+                <div className='activity-item-body'>
+                  <div className='activity-item-head'>
+                    {!preview && pr.html_url
+                      ? <External href={pr.html_url}>#{pr.pr_number} {pr.title}</External>
+                      : <strong>#{pr.pr_number} {pr.title}</strong>}
+                    <QualityScoreBadge score={pr.quality_score} />
+                  </div>
+                  <p>
+                    <Link to={`/projects/${pr.project_id}`}>{pr.project_title}</Link> ({pr.repo_owner}/
+                    {pr.repo_name}) · by{' '}
+                    <Link to={`/contributors/${pr.author_login}`}>@{pr.author_login}</Link> ·{' '}
+                    {formatDate(pr.merged_at)}
+                  </p>
+                  {pr.quality_feedback && (
+                    <p className='feedback-note'>Saved note: {pr.quality_feedback}</p>
+                  )}
+                  <PrScoreForm
+                    pullRequestId={pr.id}
+                    initialScore={pr.quality_score}
+                    initialFeedback={pr.quality_feedback || ''}
+                    onSave={onScorePr}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        )
+        : (
+          <Empty
+            title={tab === 'unscored'
+              ? 'All merged PRs have been scored.'
+              : 'No merged pull requests yet.'}
+          >
+            <p>
+              Merged pull requests in your domain and personal repositories appear here for quality
+              evaluation.
+            </p>
+          </Empty>
+        )}
+    </section>
+  );
+}
+
 export function Dashboard() {
   const {
     user,
@@ -888,6 +992,7 @@ export function Dashboard() {
     notify,
     simulateMerge,
     bookSlotPr,
+    scorePullRequest,
     syncSlots,
     hasIssuePermission,
     requestIssueAccess,
@@ -951,6 +1056,7 @@ export function Dashboard() {
   const openContributions = read.data.open_contributions || [];
   const mentorAssignments = read.data.mentor_assignments || [];
   const mentoredProjects = read.data.mentored_projects || [];
+  const mentorMergedPrs = read.data.mentor_merged_prs || [];
   const heatmapSeries = buildHeatmapSeries({ role, portalView, dashboard: read.data });
 
   const renderToggleBar = () =>
@@ -1291,6 +1397,20 @@ export function Dashboard() {
           onBookSlotPr={handleBookFromPortal}
         />
 
+        <MentorMergedPrsPanel
+          prs={mentorMergedPrs}
+          preview={preview}
+          onScorePr={async (pullRequestId, score, feedback) => {
+            try {
+              await scorePullRequest(pullRequestId, score, feedback);
+              notify(`Saved quality score (${score}/10).`);
+              read.reload();
+            } catch (caught) {
+              notify(caught instanceof Error ? caught.message : 'Could not save score.');
+            }
+          }}
+        />
+
         <section className='panel'>
           <div className='review-heading'>
             <h2>
@@ -1596,8 +1716,11 @@ export function Dashboard() {
                       </Link>{' '}
                       · {formatDate(c.merged_at)}
                     </p>
+                    {c.quality_feedback && (
+                      <p className='feedback-note'>Mentor note: {c.quality_feedback}</p>
+                    )}
                   </div>
-                  <span className='status status-approved'>Merged</span>
+                  <QualityScoreBadge score={c.quality_score} compact />
                 </div>
               ))}
             </div>
@@ -1818,7 +1941,7 @@ export function Review() {
           {data.mentors
             .filter((m) => m.user_id === user.id)
             .map((m) =>
-              `@${m.github_team_slug || `${m.domain_id}-mentors`} (${m.github_access_state || 'not_synced'})`
+              `@${m.github_team_slug || teamSlugForDomain(m.domain_id)} (${m.github_access_state || 'not_synced'})`
             )
             .join(' · ')}
           {data.mentors.some(
@@ -2216,7 +2339,7 @@ export function Admin() {
                   </strong>
                   <small>
                     {data.domains.find((d) => d.id === m.domain_id)?.name} ·{' '}
-                    <code>@{m.github_team_slug || `${m.domain_id}-mentors`}</code> ·{' '}
+                    <code>@{m.github_team_slug || teamSlugForDomain(m.domain_id)}</code> ·{' '}
                     {m.github_access_state || 'not_synced'} ({m.github_access_repos ?? 0} repo(s))
                     {m.github_access_error ? ` — ${m.github_access_error}` : ''}
                   </small>

@@ -30,6 +30,16 @@ describe('camp preview workflows', () => {
     expect(projects).toBeGreaterThan(cta);
     expect(mentors).toBeGreaterThan(projects);
     expect(faq).toBeGreaterThan(mentors);
+    expect(document.querySelector('#schedule')).toBeTruthy();
+    expect(document.querySelector('#rewards')).toBeTruthy();
+    expect(document.querySelector('#organisers')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'ABV-IIITM IEEE Student Branch' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'IEEE MP Section' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Unstop' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: /Open on Unstop/ }).getAttribute('href')).toBe(
+      'https://unstop.com/o/2TWian8?lb=AfsHY9l&utm_medium=Share&utm_source=abviee29576&utm_campaign=Online_coding_challenge',
+    );
+    expect(screen.getByRole('heading', { name: 'Direct Entry to Hacksagon Finals' })).toBeTruthy();
     expect(document.querySelector('main > :last-child')?.id).toBe('faq');
   });
   it('filters the directory by domain and search, and clears empty results', async () => {
@@ -49,8 +59,8 @@ describe('camp preview workflows', () => {
     render(<App />);
     const inventory = screen.getByRole('toolbar', { name: 'Starter inventory' });
     expect(within(inventory).getAllByRole('button')).toHaveLength(7);
-    expect(screen.getByRole('link', { name: 'Explore game projects' }).getAttribute('href')).toBe(
-      '/projects?domain=game-dev',
+    expect(screen.getByRole('link', { name: 'Explore CP & DSA projects' }).getAttribute('href')).toBe(
+      '/projects?domain=cp-dsa',
     );
     const book = within(inventory).getByRole('button', { name: 'Equip Enchanted book' });
     fireEvent.click(book);
@@ -77,13 +87,13 @@ describe('camp preview workflows', () => {
     render(<App />);
     const filters = screen.getByRole('group', { name: 'Filter featured projects' });
     expect(screen.getAllByRole('article')).toHaveLength(3);
-    fireEvent.click(within(filters).getByRole('button', { name: 'Game Development' }));
+    fireEvent.click(within(filters).getByRole('button', { name: 'CP & DSA' }));
     expect(screen.getAllByRole('article')).toHaveLength(2);
-    expect(screen.getByRole('heading', { name: 'Pixel Garden' })).toBeTruthy();
-    expect(screen.getByRole('heading', { name: 'Tiny Arcade' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Algo Arena' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'DSA Visualizer' })).toBeTruthy();
     expect(screen.queryByRole('heading', { name: 'Leaf Lens' })).toBeNull();
     expect(screen.getByRole('link', { name: 'View all projects' }).getAttribute('href')).toBe(
-      '/projects?domain=game-dev',
+      '/projects?domain=cp-dsa',
     );
     fireEvent.click(within(filters).getByRole('button', { name: 'All worlds' }));
     expect(screen.getAllByRole('article')).toHaveLength(3);
@@ -326,5 +336,31 @@ describe('camp preview workflows', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Open issues \(/ }));
     expect(screen.getByText(/#1 Add starter documentation & tests/)).toBeTruthy();
+  });
+  it('lets mentors score merged PRs in My Camp and excludes mentors from leaderboard', async () => {
+    window.history.replaceState({}, '', '/dashboard');
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: 'Explore preview workspace' }));
+    fireEvent.change(screen.getByRole('combobox', { name: 'View as' }), {
+      target: { value: 'mentor' },
+    });
+
+    expect(screen.getByRole('heading', { name: /Merged PRs to score/ })).toBeTruthy();
+    const scoreSelect = screen.getAllByLabelText('PR quality score')[0];
+    const feedbackInput = screen.getAllByLabelText('Mentor feedback note')[0];
+    fireEvent.change(scoreSelect, { target: { value: '10' } });
+    fireEvent.change(feedbackInput, { target: { value: 'Clean architecture and tests' } });
+    fireEvent.click(screen.getAllByRole('button', { name: 'Save score' })[0]);
+
+    await waitFor(() =>
+      expect(screen.getByRole('status').textContent).toContain('Saved quality score (10/10)')
+    );
+
+    // Toggle back to contributor view & open Leaderboard to confirm mentors stay excluded and scores show
+    fireEvent.click(screen.getByRole('button', { name: 'Contributor view' }));
+    fireEvent.click(screen.getByRole('link', { name: 'Leaderboard' }));
+    expect(screen.getByRole('columnheader', { name: 'Quality Score' })).toBeTruthy();
+    const boardTable = screen.getByRole('table');
+    expect(within(boardTable).queryByRole('link', { name: /camp-mentor/ })).toBeNull();
   });
 });

@@ -8,7 +8,7 @@ describe('preview mirrors camp read contracts', () => {
     const data = initialDemo();
     const [a, b, c] = data.profiles;
     const web = data.projects.find((p) => p.domain_id === 'web-dev')!,
-      game = data.projects.find((p) => p.domain_id === 'game-dev')!;
+      game = data.projects.find((p) => p.domain_id === 'cp-dsa')!;
     data.contributions = [];
     const add = (id: number, login: string, project = web) =>
       data.contributions.push(
@@ -99,5 +99,32 @@ describe('preview mirrors camp read contracts', () => {
     ).toBeNull();
     expect(previewRead('get_leaderboard', { p_domain: 'web-dev' }, data, null, 'participant').total)
       .toBe(0);
+  });
+  it('excludes mentors from leaderboard and ranks contributors by quality score', () => {
+    const { data, a, b } = fixture();
+    const mentor = data.profiles.find((p) => p.id === 'demo-user-4')!;
+    const web = data.projects.find((p) => p.domain_id === 'web-dev')!;
+    data.contributions.push({
+      id: 'mentor-pr-1',
+      project_id: web.id,
+      github_repo_id: web.github_repo_id,
+      pr_number: 500,
+      github_user_id: mentor.github_id,
+      author_login: mentor.username,
+      author_avatar: '',
+      title: 'Mentor setup PR',
+      html_url: '',
+      merged_at: '2026-12-03T00:00:00Z',
+      quality_score: 10,
+    });
+    // Give b one high quality score (9) while a keeps 2 unscored PRs
+    const bPr = data.contributions.find((item) => item.github_user_id === b.github_id)!;
+    bPr.quality_score = 9;
+    const board = previewRead('get_leaderboard', { p_domain: 'web-dev' }, data, null, 'participant');
+    expect(board.items.some((row) => row.username === mentor.username)).toBe(false);
+    expect(board.items[0].username).toBe(b.username);
+    expect(board.items[0].quality_score).toBe(9);
+    expect(board.items[1].username).toBe(a.username);
+    expect(board.items[1].quality_score).toBe(0);
   });
 });

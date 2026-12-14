@@ -8,18 +8,19 @@ import {
   useState,
 } from 'react';
 import type { Session } from '@supabase/supabase-js';
-import type {
-  AddMentorProjectOptions,
-  AddMentorProjectResult,
-  CampData,
-  CampSettings,
-  DomainId,
-  InspectedRepoDetails,
-  PortalView,
-  Profile,
-  ProposalInput,
-  ReviewDecision,
-  Role,
+import {
+  type AddMentorProjectOptions,
+  type AddMentorProjectResult,
+  type CampData,
+  type CampSettings,
+  type DomainId,
+  type InspectedRepoDetails,
+  type PortalView,
+  type Profile,
+  type ProposalInput,
+  type ReviewDecision,
+  type Role,
+  teamSlugForDomain,
 } from '../types';
 import { DEMO_KEY, domains, initialDemo, loadDemo } from '../lib/demo';
 import { fetchCampBootstrap, inspectGitHubRepo, invokeCampWrite } from '../lib/camp-api';
@@ -84,6 +85,7 @@ interface CampContextValue {
   bookSlotPr: (slotId: string, prNumber: number) => Promise<void>;
   syncSlots: (domain?: DomainId) => Promise<void>;
   review: (id: string, decision: ReviewDecision, feedback: string) => Promise<void>;
+  scorePullRequest: (pullRequestId: string, score: number, feedback?: string) => Promise<void>;
   updateProject: (id: string, description: string, deployment_url: string) => Promise<void>;
   setCapacity: (domain: DomainId, capacity: number) => Promise<void>;
   assignMentor: (
@@ -551,6 +553,38 @@ export function CampProvider({ children }: { children: ReactNode }) {
     });
     savePreview(next);
   };
+  const scorePullRequest = async (pullRequestId: string, score: number, feedback = '') => {
+    const actor = requireUser();
+    if (!Number.isInteger(score) || score < 0 || score > 10) {
+      throw new Error('Quality score must be a whole number between 0 and 10.');
+    }
+    if (isLive) {
+      await api('score_pull_request', {
+        pull_request_id: pullRequestId,
+        score,
+        feedback,
+      });
+      return;
+    }
+    const next = structuredClone(data);
+    const pr = next.contributions.find((c) => c.id === pullRequestId);
+    if (!pr) throw new Error('Pull request not found.');
+    const project = next.projects.find((p) => p.id === pr.project_id);
+    const allowed = role === 'admin' ||
+      (project &&
+        (next.mentors.some((m) => m.user_id === actor.id && m.domain_id === project.domain_id) ||
+          project.mentor_id === actor.id ||
+          (project.owner_id === actor.id && project.source_type === 'mentor_personal')));
+    if (!allowed) throw new Error('Assigned domain mentor or administrator access required.');
+    if (pr.github_user_id === actor.github_id) {
+      throw new Error('Mentors cannot score their own pull requests.');
+    }
+    pr.quality_score = score;
+    pr.quality_feedback = feedback.trim();
+    pr.quality_scored_at = new Date().toISOString();
+    pr.quality_scored_by = actor.id;
+    savePreview(next);
+  };
   const updateProject = async (id: string, description: string, deployment_url: string) => {
     const actor = requireUser();
     if (isLive) {
@@ -597,7 +631,7 @@ export function CampProvider({ children }: { children: ReactNode }) {
       next.mentors.push({
         user_id,
         domain_id,
-        github_team_slug: `${domain_id}-mentors`,
+        github_team_slug: teamSlugForDomain(domain_id),
         github_access_state: 'active',
         github_access_repos: (next.slots || []).filter((s) => s.domain_id === domain_id).length,
       });
@@ -733,6 +767,7 @@ export function CampProvider({ children }: { children: ReactNode }) {
         bookSlotPr,
         syncSlots,
         review,
+        scorePullRequest,
         updateProject,
         setCapacity,
         assignMentor,

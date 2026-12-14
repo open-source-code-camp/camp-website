@@ -21,15 +21,15 @@ select public.test_assert((select count(*) from public.profiles)=8, 'verified Gi
 update auth.users set raw_user_meta_data='{"provider_id":"1001","role":"admin"}' where id='00000000-0000-0000-0000-000000000003';
 select public.test_assert((select github_id from public.profiles where id='00000000-0000-0000-0000-000000000003')=1003, 'editable auth metadata cannot replace a provider identity');
 insert into public.user_roles values ('00000000-0000-0000-0000-000000000001','admin'), ('00000000-0000-0000-0000-000000000002','mentor');
-insert into public.domain_mentors values ('00000000-0000-0000-0000-000000000002','web-dev'),('00000000-0000-0000-0000-000000000002','game-dev');
+insert into public.domain_mentors values ('00000000-0000-0000-0000-000000000002','web-dev'),('00000000-0000-0000-0000-000000000002','cp-dsa');
 update public.camp_settings set starts_at='2026-01-01',ends_at=null,registration_open=true;
-update public.domains set capacity=1 where id in ('web-dev','game-dev');
+update public.domains set capacity=1 where id in ('web-dev','cp-dsa');
 
 set role service_role;
 do $$ declare owner uuid; domain text; begin
   for n in 3..8 loop
     owner := ('00000000-0000-0000-0000-' || lpad(n::text,12,'0'))::uuid;
-    domain := case when n in (5,6) then 'game-dev' when n=4 then 'ai-ml' else 'web-dev' end;
+    domain := case when n in (5,6) then 'cp-dsa' when n=4 then 'ai-ml' else 'web-dev' end;
     perform public.submit_proposal(owner,
       jsonb_build_object('title','Project '||n,'description','A useful open source project with a detailed description and a welcoming contribution guide.','domain_id',domain,'tech_stack',jsonb_build_array('TypeScript'),'help_needed','Testing and documentation','deployment_url',''),
       jsonb_build_object('id',2000+n,'private',false,'name','project-'||n,'html_url','https://github.com/builder-'||n||'/project-'||n,'owner',jsonb_build_object('id',1000+n,'login','builder-'||n,'type','User')));

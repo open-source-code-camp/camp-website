@@ -57,16 +57,16 @@ select public.test_assert(
 );
 
 -- Assigned mentor can add multiple personal repos without consuming domain capacity
-update public.domains set capacity = 0 where id = 'game-dev';
+update public.domains set capacity = 0 where id = 'cp-dsa';
 select public.add_mentor_project(
   '00000000-0000-0000-0000-000000000002',
-  '{"domain_id":"game-dev","title":"Mentor Game Repo 1","description":"A personal open-source game engine maintained by the domain mentor.","tech_stack":["Rust"],"help_needed":"Shaders","thumbnail_url":"https://example.com/game1.png"}'::jsonb,
-  '{"id":7101,"name":"mentor-game-1","html_url":"https://github.com/builder-2/mentor-game-1","private":false,"stargazers_count":5,"has_issues":true,"owner":{"id":1002,"login":"builder-2","type":"User"}}'::jsonb
+  '{"domain_id":"cp-dsa","title":"Mentor CP Repo 1","description":"A personal open-source CP and DSA workspace maintained by the domain mentor.","tech_stack":["C++"],"help_needed":"Graph tests","thumbnail_url":"https://example.com/cp1.png"}'::jsonb,
+  '{"id":7101,"name":"mentor-cp-1","html_url":"https://github.com/builder-2/mentor-cp-1","private":false,"stargazers_count":5,"has_issues":true,"owner":{"id":1002,"login":"builder-2","type":"User"}}'::jsonb
 );
 select public.add_mentor_project(
   '00000000-0000-0000-0000-000000000002',
-  '{"domain_id":"game-dev","title":"Mentor Game Repo 2","description":"A second personal open-source game toolkit maintained by the same mentor.","tech_stack":["TypeScript"],"help_needed":"Tests","thumbnail_url":""}'::jsonb,
-  '{"id":7102,"name":"mentor-game-2","html_url":"https://github.com/builder-2/mentor-game-2","private":false,"stargazers_count":2,"has_issues":true,"owner":{"id":1002,"login":"builder-2","type":"User"}}'::jsonb
+  '{"domain_id":"cp-dsa","title":"Mentor CP Repo 2","description":"A second personal open-source DSA visualizer maintained by the same mentor.","tech_stack":["TypeScript"],"help_needed":"Tests","thumbnail_url":""}'::jsonb,
+  '{"id":7102,"name":"mentor-cp-2","html_url":"https://github.com/builder-2/mentor-cp-2","private":false,"stargazers_count":2,"has_issues":true,"owner":{"id":1002,"login":"builder-2","type":"User"}}'::jsonb
 );
 select public.test_assert(
   (select count(*) from public.projects where owner_id = '00000000-0000-0000-0000-000000000002' and source_type = 'mentor_personal') = 2,

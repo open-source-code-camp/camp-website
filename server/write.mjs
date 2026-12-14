@@ -47,7 +47,7 @@ function uuid(value) {
 }
 
 function domain(value) {
-  if (!['web-dev', 'game-dev', 'ai-ml'].includes(String(value))) {
+  if (!['web-dev', 'cp-dsa', 'ai-ml'].includes(String(value))) {
     throw new WriteHttpError(400, 'Choose a camp domain.');
   }
   return String(value);
@@ -107,6 +107,9 @@ export function createServiceClient(config, fetchImpl = globalThis.fetch, signal
           400,
           'The selected project, domain, slot, or registered user no longer exists.',
         );
+      }
+      if (code === '42501') {
+        throw new WriteHttpError(403, message || 'You do not have permission for this action.');
       }
       if (code === 'P0001') {
         throw new WriteHttpError(
@@ -404,10 +407,12 @@ export async function syncMentorGitHubAccess({
     }
   }
 
+  const resolvedSlug = team.ok && team.slug ? team.slug : teamSlug;
+
   await service.rpc('update_mentor_github_access', {
     p_user: userId,
     p_domain: domainId,
-    p_team_slug: teamSlug,
+    p_team_slug: resolvedSlug,
     p_state: state,
     p_repos: reposSynced,
     p_error: errorMsg,
@@ -417,7 +422,7 @@ export async function syncMentorGitHubAccess({
     user_id: userId,
     domain_id: domainId,
     username,
-    team_slug: teamSlug,
+    team_slug: resolvedSlug,
     state,
     repos_synced: reposSynced,
     error: errorMsg,
@@ -940,6 +945,21 @@ export async function handleCampWrite({
         },
       });
       return { success: true };
+    }
+    case 'score_pull_request': {
+      const pullRequestId = uuid(body.pull_request_id);
+      const rawScore = Number(body.score);
+      if (!Number.isInteger(rawScore) || rawScore < 0 || rawScore > 10) {
+        throw new WriteHttpError(400, 'Quality score must be a whole number between 0 and 10.');
+      }
+      const feedback = text(body.feedback ?? '', 'Feedback', 0, 1000);
+      const scored = await service.rpc('score_pull_request', {
+        p_actor: actor,
+        p_pull_request: pullRequestId,
+        p_score: rawScore,
+        p_feedback: feedback,
+      });
+      return { success: true, score: scored };
     }
     default:
       throw new WriteHttpError(400, 'Unknown camp operation.');

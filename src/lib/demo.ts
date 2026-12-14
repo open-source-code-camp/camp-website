@@ -3,18 +3,18 @@ import type { CampData, Contribution, Domain, DomainSlot, Project } from '../typ
 export const domains: Domain[] = [
   {
     id: 'web-dev',
-    name: 'Web Development',
+    name: 'Web & Game Development',
     biome: 'Builder’s Village',
     description:
-      'Craft the web, one component at a time. Build tools that make everyday life a little better.',
+      'Frontend and full-stack development, web applications, interactive browser experiences, browser-based games, and modern web technologies.',
     capacity: 12,
   },
   {
-    id: 'game-dev',
-    name: 'Game Development',
-    biome: 'Arcade Valley',
+    id: 'cp-dsa',
+    name: 'CP & DSA',
+    biome: 'Algorithm Bastion',
     description:
-      'Turn a small idea into a world worth exploring. Make games that bring people together.',
+      'Algorithmic problem-solving, data structures, competitive programming challenges, algorithm optimization, and open-source DSA implementations.',
     capacity: 12,
   },
   {
@@ -22,7 +22,7 @@ export const domains: Domain[] = [
     name: 'AI & Machine Learning',
     biome: 'Circuit Caverns',
     description:
-      'Dig into data, experiment with models, and discover what a little intelligence can do.',
+      'Applied machine learning, generative AI, AI-powered applications, ML pipelines, and intelligent tools.',
     capacity: 12,
   },
 ];
@@ -30,7 +30,7 @@ const seeds = [
   [
     'pixel-garden',
     'Pixel Garden',
-    'game-dev',
+    'web-dev',
     'A cozy browser game where your real-world habits grow a tiny pixel garden. Help build accessible controls, new plants, and a world that feels alive.',
     ['TypeScript', 'Canvas'],
     'Game mechanics, pixel art, and accessibility',
@@ -55,21 +55,21 @@ const seeds = [
     'moss-codes',
   ],
   [
-    'tiny-arcade',
-    'Tiny Arcade',
-    'game-dev',
-    'A collection of small, keyboard-friendly web games. Build a puzzle, improve the game launcher, or help test on different devices.',
-    ['JavaScript', 'HTML'],
-    'Game design, browser testing, and documentation',
+    'algo-arena',
+    'Algo Arena',
+    'cp-dsa',
+    'A curated competitive programming practice sheet with step-by-step explanations, complexity notes, and automated solution tests.',
+    ['C++', 'Python'],
+    'Editorial writeups, test cases, and edge-case coverage',
     'pine-plays',
   ],
   [
-    'good-first-map',
-    'Good First Map',
-    'web-dev',
-    'An interactive map of beginner-friendly open-source resources. Bring your curiosity and help improve filtering, content, and map interactions.',
-    ['React', 'CSS'],
-    'UI design, content, and testing',
+    'dsa-visualizer',
+    'DSA Visualizer',
+    'cp-dsa',
+    'An interactive graph, tree, and dynamic programming visualizer that steps through classic algorithms cleanly for learners.',
+    ['TypeScript', 'React'],
+    'Graph algorithms, step traces, and UI tests',
     'sprout-dev',
   ],
   [
@@ -200,6 +200,11 @@ export function initialDemo(): CampData {
       ][index % 4],
       html_url: '',
       merged_at: `2026-12-0${2 + index % 3}T12:00:00Z`,
+      quality_score: index % 4 === 0 ? null : [9, 8, 9][index % 3],
+      quality_feedback: index % 4 === 0
+        ? ''
+        : 'Clean implementation, readable code, and aligned with repository guidelines.',
+      quality_scored_at: index % 4 === 0 ? null : `2026-12-0${3 + index % 3}T14:00:00Z`,
     };
   });
   return {
@@ -212,7 +217,7 @@ export function initialDemo(): CampData {
       ...domains.map((d) => ({ user_id: 'demo-user-4', domain_id: d.id })),
       { user_id: 'demo-mentor-2', domain_id: 'web-dev' },
       { user_id: 'demo-mentor-2', domain_id: 'ai-ml' },
-      { user_id: 'demo-mentor-3', domain_id: 'game-dev' },
+      { user_id: 'demo-mentor-3', domain_id: 'cp-dsa' },
     ],
     roles: [
       { user_id: 'demo-user-4', role: 'mentor' },
@@ -223,7 +228,7 @@ export function initialDemo(): CampData {
     slots,
     settings: {
       id: true,
-      name: 'Open Source Code Camp',
+      name: 'Open Source Code Camp 2.0',
       starts_at: date,
       ends_at: null,
       registration_open: true,

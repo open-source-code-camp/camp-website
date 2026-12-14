@@ -17,7 +17,7 @@ export function World(
       trunk: '#5f5386',
       glow: '#c0a0f8',
     }
-    : biome === 'game-dev'
+    : biome === 'cp-dsa'
     ? {
       top: '#98b967',
       left: '#657849',
@@ -38,7 +38,7 @@ export function World(
       trunk: '#806656',
       glow: '#e6b3a3',
     };
-  const roof = biome === 'game-dev'
+  const roof = biome === 'cp-dsa'
     ? { top: '#c3aa72', left: '#96804e', right: '#705e3e' }
     : biome === 'ai-ml'
     ? { top: '#aea1d0', left: '#80749f', right: '#5e557b' }
@@ -199,8 +199,8 @@ export function World(
       aria-label={`${
         biome === 'ai-ml'
           ? 'Circuit Caverns'
-          : biome === 'game-dev'
-          ? 'Arcade Valley'
+          : biome === 'cp-dsa'
+          ? 'Algorithm Bastion'
           : 'Builder’s Village'
       }: an original block-built landscape with trees and a community workshop`}
     >

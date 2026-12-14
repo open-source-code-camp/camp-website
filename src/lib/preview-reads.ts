@@ -1,5 +1,5 @@
-import type { Activity, CampData, Profile, ReadResults, Role, SyncHealth } from '../types';
-import { slotsUsed, summarize } from './rules';
+import { type Activity, type CampData, type Profile, type ReadResults, type Role, type SyncHealth, teamSlugForDomain } from '../types';
+import { rankAt, slotsUsed, summarize } from './rules';
 
 export const emptySync: SyncHealth = {
   last_complete_sync_at: null,
@@ -80,7 +80,7 @@ export function previewRead<N extends keyof ReadResults>(
   });
   const summaryFor = (id: number, username: string) =>
     summarize(eligible).find((s) => s.github_id === id) ??
-      { github_id: id, username, merged_prs: 0, projects_count: 0 };
+      { github_id: id, username, merged_prs: 0, projects_count: 0, quality_score: 0, scored_prs: 0, avg_quality: null };
   let result: unknown;
   switch (name) {
     case 'get_home_summary':
@@ -139,21 +139,30 @@ export function previewRead<N extends keyof ReadResults>(
       break;
     }
     case 'get_leaderboard': {
+      const isMentorProfile = (profileId: string) =>
+        data.mentors.some((m) => m.user_id === profileId) ||
+        data.roles.some((r) => r.user_id === profileId && r.role === 'mentor');
       const ranked = summarize(
         eligible.filter((c) => !args.p_domain || c.domain_id === args.p_domain),
-      ).filter((row) => data.profiles.some((p) => p.github_id === row.github_id));
-      const entries = ranked.map((row) => {
+      ).filter((row) => {
+        const profile = data.profiles.find((p) => p.github_id === row.github_id);
+        return Boolean(profile && !isMentorProfile(profile.id));
+      });
+      const entries = ranked.map((row, index) => {
         const p = data.profiles.find((p) => p.github_id === row.github_id)!;
         const global = summaryFor(p.github_id, p.username);
         return {
           ...row,
           username: p.username,
-          rank: ranked.findIndex((r) => r.merged_prs === row.merged_prs) + 1,
+          rank: rankAt(ranked, index),
           profile_id: p.id,
           display_name: p.display_name,
           avatar_url: p.avatar_url,
           global_merged_prs: global.merged_prs,
           global_projects_count: global.projects_count,
+          global_quality_score: global.quality_score ?? 0,
+          global_scored_prs: global.scored_prs ?? 0,
+          global_avg_quality: global.avg_quality ?? null,
         };
       });
       result = {
@@ -164,6 +173,8 @@ export function previewRead<N extends keyof ReadResults>(
         ),
         stats: {
           merged_prs: ranked.reduce((sum, row) => sum + row.merged_prs, 0),
+          quality_score: ranked.reduce((sum, row) => sum + (row.quality_score ?? 0), 0),
+          scored_prs: ranked.reduce((sum, row) => sum + (row.scored_prs ?? 0), 0),
           contributors: ranked.length,
           projects: approved.filter((p) => !args.p_domain || p.domain_id === args.p_domain).length,
         },
@@ -252,7 +263,7 @@ export function previewRead<N extends keyof ReadResults>(
       );
       const mentor_assignments = userAssignments.map((m) => ({
         ...m,
-        github_team_slug: m.github_team_slug || `${m.domain_id}-mentors`,
+        github_team_slug: m.github_team_slug || teamSlugForDomain(m.domain_id),
         github_access_state: m.github_access_state || 'active',
         github_access_repos: slots.filter((s) => s.domain_id === m.domain_id).length,
         domain_name: domains.find((d) => d.id === m.domain_id)?.name || m.domain_id,
@@ -312,9 +323,45 @@ export function previewRead<N extends keyof ReadResults>(
           labels: ['good first issue'],
         }));
       const mentorRepoIds = new Set(mentored_projects.map((p) => p.id));
+      const mentor_merged_prs = eligible
+        .filter((c) =>
+          c.github_user_id !== user.github_id &&
+          (role === 'admin' || mentorRepoIds.has(c.project_id))
+        )
+        .map((c) => {
+          const p = projects.find((proj) => proj.id === c.project_id)!;
+          return {
+            id: c.id,
+            project_id: c.project_id,
+            project_title: p.title,
+            domain_id: p.domain_id,
+            repo_owner: p.repo_owner,
+            repo_name: p.repo_name,
+            repo_url: p.repo_url,
+            source_type: p.source_type,
+            pr_number: c.pr_number,
+            github_user_id: c.github_user_id,
+            author_login: c.author_login,
+            author_avatar: c.author_avatar,
+            title: c.title,
+            html_url: c.html_url,
+            merged_at: c.merged_at,
+            quality_score: c.quality_score ?? null,
+            quality_feedback: c.quality_feedback || '',
+            quality_scored_at: c.quality_scored_at ?? null,
+          };
+        })
+        .sort((a, b) =>
+          Number(a.quality_score === null) === Number(b.quality_score === null)
+            ? b.merged_at.localeCompare(a.merged_at)
+            : a.quality_score === null
+            ? -1
+            : 1
+        );
       result = {
         projects: mine,
         mentored_projects,
+        mentor_merged_prs,
         reviews: data.reviews.filter((r) => mine.some((p) => p.id === r.project_id)),
         contributions: activity.items,
         daily_contributions: buildDaily(userContributions),

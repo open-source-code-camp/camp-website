@@ -32,11 +32,11 @@ export function Layout() {
     <>
       <header className='site-header'>
         <div className='container header-inner'>
-          <Link to='/' className='brand' aria-label='Open Source Code Camp home'>
+          <Link to='/' className='brand' aria-label='Open Source Code Camp 2.0 home'>
             <CampMark />
             <span>
               OPEN SOURCE<span>
-                CODE CAMP<span className='brand-year'>’26</span>
+                CODE CAMP <span className='brand-year'>2.0</span>
               </span>
             </span>
           </Link>
@@ -148,18 +148,32 @@ export function Layout() {
             <Link to='/' className='brand'>
               <CampMark small />
               <span>
-                OPEN SOURCE<span>CODE CAMP</span>
+                OPEN SOURCE<span>
+                  CODE CAMP <span className='brand-year'>2.0</span>
+                </span>
               </span>
             </Link>
             <p>
-              Good code. Great people.<br />A world we build together.
+              Organized by ABV-IIITM IEEE Student Branch.<br />
+              Technical Partner: IEEE MP Section · Platform Partner:{' '}
+              <a
+                href='https://unstop.com/o/2TWian8?lb=AfsHY9l&utm_medium=Share&utm_source=abviee29576&utm_campaign=Online_coding_challenge'
+                target='_blank'
+                rel='noopener noreferrer'
+                style={{ textDecoration: 'underline' }}
+              >
+                Unstop
+              </a>.<br />
+              Dec 15, 2026 – Jan 16, 2027.
             </p>
           </div>
           <div className='footer-links'>
             <Link to='/projects'>Explore projects</Link>
+            <Link to='/#schedule'>Schedule & timeline</Link>
+            <Link to='/#rewards'>Rewards & Hacksagon</Link>
+            <Link to='/#organisers'>Organising team</Link>
             <Link to='/guide'>Contribution guide</Link>
             <Link to='/#faq'>Frequently asked questions</Link>
-            <Link to='/dashboard'>Join the camp</Link>
           </div>
           <div className='footer-note'>
             <Pickaxe size={20} />
@@ -170,9 +184,9 @@ export function Layout() {
           </div>
         </div>
         <div className='container footer-bottom'>
-          <span>© {new Date().getFullYear()} {data.settings.name}. Built in the open.</span>
+          <span>© {new Date().getFullYear()} {data.settings.name}. Organized by ABV-IIITM IEEE Student Branch.</span>
           <span>
-            Crafted with curiosity <span aria-hidden='true'>✦</span>
+            T&amp;C Apply <span aria-hidden='true'>✦</span>
           </span>
         </div>
       </footer>

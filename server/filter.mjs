@@ -83,7 +83,7 @@ export function filterLeaderboardCatalog(leaderboard, args = {}) {
     total: filtered.length,
     page,
     page_size: pageSize,
-    stats: leaderboard?.stats ?? { merged_prs: 0, contributors: 0, projects: 0 },
+    stats: leaderboard?.stats ?? { merged_prs: 0, quality_score: 0, scored_prs: 0, contributors: 0, projects: 0 },
     sync: leaderboard?.sync,
   };
 }

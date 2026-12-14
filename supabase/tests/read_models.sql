@@ -16,12 +16,13 @@ select public.test_expect_error($cmd$update public.projects set stars_count=999$
 select public.test_expect_error($cmd$select public.save_repository_metadata(gen_random_uuid(),'{}',0,now())$cmd$,'permission denied');
 set request.jwt.claim.sub='00000000-0000-0000-0000-000000000002';
 select public.test_assert((public.list_review_proposals('ai-ml')->>'total')::integer=0,'review read cannot cross assigned domains');
-select public.test_assert((public.list_review_proposals('game-dev')->>'total')::integer=2,'assigned mentor can read pending proposals');
+select public.test_assert((public.list_review_proposals('cp-dsa')->>'total')::integer=2,'assigned mentor can read pending proposals');
 set request.jwt.claim.sub='00000000-0000-0000-0000-000000000001';
 select public.test_assert(jsonb_array_length(public.get_admin_overview()->'audit_logs')>0,'admin can inspect audit records');
 reset role;
 
 set role service_role;
+delete from public.domain_mentors where user_id='00000000-0000-0000-0000-000000000004';
 select public.review_proposal('00000000-0000-0000-0000-000000000001',(select id from public.projects where github_repo_id=2004),'approved','');
 update public.projects set approved_at='2026-02-01' where github_repo_id in (2003,2004);
 update public.camp_settings set starts_at='2026-01-02',ends_at='2027-01-01';
@@ -85,6 +86,63 @@ select public.test_assert(not public.finish_sync_run('00000000-0000-0000-0000-00
 update public.camp_settings set starts_at='2026-01-03';
 select public.test_assert((select last_complete_sync_at is null from public.camp_sync_status),'camp-window changes invalidate public freshness');
 select public.test_assert(not exists(select 1 from public.projects where status='approved' and last_synced_at is not null),'direct organizer date edits also reset PR checkpoints');
+
+-- Mentor exclusion (both domain_mentors and user_roles mentor-only) + PR quality scoring verification
+insert into public.user_roles(user_id, role) values('00000000-0000-0000-0000-000000000007', 'mentor');
+insert into public.pull_requests(project_id,github_repo_id,pr_number,github_user_id,author_login,title,html_url,merged_at)
+values
+  ((select id from public.projects where github_repo_id=2003),2003,91,1002,'builder-2','Mentor PR','https://github.com/owner/project/pull/91','2026-03-04'),
+  ((select id from public.projects where github_repo_id=2003),2003,92,1001,'builder-1','Admin PR','https://github.com/owner/project/pull/92','2026-03-04'),
+  ((select id from public.projects where github_repo_id=2003),2003,93,1007,'builder-7','Role-mentor PR','https://github.com/owner/project/pull/93','2026-03-04');
+reset role;
+set role anon;
+select public.test_assert(
+  not exists(select 1 from jsonb_array_elements(public.get_leaderboard('web-dev')->'items') el where el->>'username' in ('builder-2','builder-7')),
+  'mentors (both domain_mentors and user_roles) are excluded from public leaderboard even for anon'
+);
+select public.test_assert(
+  exists(select 1 from jsonb_array_elements(public.get_leaderboard('web-dev')->'items') el where el->>'username'='builder-1'),
+  'non-mentor admins are not excluded when only mentors are filtered'
+);
+select public.test_assert((public.get_contributor('builder-2')->'summary'->>'merged_prs')::integer=1,'mentor activity still tracks on personal contributor profile');
+reset role;
+set role service_role;
+select public.test_expect_error(
+  $cmd$select public.score_pull_request('00000000-0000-0000-0000-000000000003',(select id from public.pull_requests where github_repo_id=2003 and pr_number=5),8,'Nice')$cmd$,
+  'mentor or administrator'
+);
+select public.test_expect_error(
+  $cmd$select public.score_pull_request('00000000-0000-0000-0000-000000000002',(select id from public.pull_requests where github_repo_id=2004 and pr_number=1),8,'Nice')$cmd$,
+  'mentor or administrator'
+);
+select public.test_expect_error(
+  $cmd$select public.score_pull_request('00000000-0000-0000-0000-000000000002',(select id from public.pull_requests where github_repo_id=2003 and pr_number=91),8,'Self')$cmd$,
+  'own pull requests'
+);
+select public.test_expect_error(
+  $cmd$select public.score_pull_request('00000000-0000-0000-0000-000000000002',(select id from public.pull_requests where github_repo_id=2003 and pr_number=5),11,'Too high')$cmd$,
+  'between 0 and 10'
+);
+select public.score_pull_request(
+  '00000000-0000-0000-0000-000000000002',
+  (select id from public.pull_requests where github_repo_id=2003 and pr_number=5),
+  10,
+  'Clean modular architecture and tests.'
+);
+reset role;
+set role anon;
+select public.test_assert(
+  public.get_leaderboard('web-dev')->'items'->0->>'username'='builder-5'
+  and (public.get_leaderboard('web-dev')->'items'->0->>'quality_score')::integer=10,
+  'scored high-quality PR ranks ahead of unscored higher-volume PRs'
+);
+reset role;
+set role authenticated;
+set request.jwt.claim.sub='00000000-0000-0000-0000-000000000002';
+select public.test_assert(
+  jsonb_array_length(public.get_my_dashboard()->'mentor_merged_prs')>=1,
+  'mentor dashboard exposes merged PRs to score'
+);
 reset role;
 
 rollback;
