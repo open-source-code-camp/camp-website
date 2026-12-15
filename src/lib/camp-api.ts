@@ -173,7 +173,7 @@ export async function waitForBackendHealth(options: {
     }
 
     if (Date.now() - startedAt >= maxWaitMs) {
-      throw new CampApiError(503, 'The backend server is taking too long to wake up. Please retry.');
+      throw new CampApiError(503, 'The backend server is taking too long to respond. Please retry.');
     }
 
     onRetry?.(attempt);

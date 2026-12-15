@@ -124,7 +124,6 @@ export default function App() {
   const envTesting = String(import.meta.env.VITE_CAMP_STAGE || '').trim().toLowerCase() === 'testing';
   const shouldProbeAccess = import.meta.env.MODE !== 'test' && (envTesting || isLive);
   const [probeEpoch, setProbeEpoch] = useState(0);
-  const [wakeAttempt, setWakeAttempt] = useState(0);
   const [backendUnreachable, setBackendUnreachable] = useState('');
   const [gate, setGate] = useState<{
     checking: boolean;
@@ -144,18 +143,12 @@ export default function App() {
     if (!shouldProbeAccess) return;
     let active = true;
     const controller = new AbortController();
-    setWakeAttempt(0);
     setBackendUnreachable('');
     setGate((current) => ({ ...current, checking: true, error: '' }));
 
     void (async () => {
       try {
-        await waitForBackendHealth({
-          signal: controller.signal,
-          onRetry: (attempt) => {
-            if (active) setWakeAttempt(attempt);
-          },
-        });
+        await waitForBackendHealth({ signal: controller.signal });
         const res = await fetchTestingAccessStatus(controller.signal);
         if (!active) return;
         setGate({
@@ -211,37 +204,7 @@ export default function App() {
       </div>
     );
   }
-  if (gate.checking) {
-    if (wakeAttempt > 0) {
-      return (
-        <main className='container page testing-gate-wrap'>
-          <div className='panel testing-gate-panel'>
-            <div className='brand' style={{ marginBottom: '0.75rem' }}>
-              <CampMark />
-              <span>
-                OPEN SOURCE<span>
-                  CODE CAMP <span className='brand-year'>2.0</span>
-                </span>
-              </span>
-            </div>
-            <h1>Waking up camp server…</h1>
-            <p className='form-intro'>
-              The backend is starting from sleep (first visit on Render free tier can take 20–45
-              seconds). Waiting automatically — check #{wakeAttempt}.
-            </p>
-            <button
-              type='button'
-              className='button secondary'
-              onClick={() => setProbeEpoch((n) => n + 1)}
-            >
-              Retry immediately
-            </button>
-          </div>
-        </main>
-      );
-    }
-    return <Loading />;
-  }
+  if (gate.checking) return <Loading />;
   if (backendUnreachable) {
     return (
       <main className='container page testing-gate-wrap'>
@@ -254,7 +217,7 @@ export default function App() {
               </span>
             </span>
           </div>
-          <h1>Camp backend is waking up</h1>
+          <h1>Unable to reach camp server</h1>
           <p className='form-intro' role='alert'>{backendUnreachable}</p>
           <div className='form-actions'>
             <button
