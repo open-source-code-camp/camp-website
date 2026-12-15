@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import {
+  analyzeDomainSlotPrConflicts,
   AUTO_LABEL_WORKFLOW_CONTENT,
   formatRepoSlugTitle,
   hasGitHubSlotLabel,
@@ -7,16 +8,19 @@ import {
   parseProposalFromPull,
   SLOT_ALLOCATION_LABEL,
   SLOT_PR_TEMPLATE_CONTENT,
+  slotAuthorKey,
 } from './auto-label.mjs';
 import { safeExternalUrl } from './validation.mjs';
 
 export {
+  analyzeDomainSlotPrConflicts,
   AUTO_LABEL_WORKFLOW_CONTENT,
   hasGitHubSlotLabel,
   hasSlotAllocationLabel,
   parseProposalFromPull,
   SLOT_ALLOCATION_LABEL,
   SLOT_PR_TEMPLATE_CONTENT,
+  slotAuthorKey,
 };
 
 export class GitHubOrgError extends Error {
@@ -645,6 +649,39 @@ export async function grantTeamRepoWriteAccess({
   return res.ok;
 }
 
+export async function closePullRequest({
+  owner,
+  repo,
+  prNumber,
+  comment = '',
+  token,
+  fetchImpl = globalThis.fetch,
+  signal,
+}) {
+  if (!token || !owner || !repo || !prNumber) return false;
+  if (comment) {
+    await fetchImpl(
+      `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues/${prNumber}/comments`,
+      {
+        method: 'POST',
+        headers: { ...ghHeaders(token), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ body: comment }),
+        signal: signal ?? AbortSignal.timeout(10_000),
+      },
+    ).catch(() => {});
+  }
+  const closeRes = await fetchImpl(
+    `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${prNumber}`,
+    {
+      method: 'PATCH',
+      headers: { ...ghHeaders(token), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ state: 'closed' }),
+      signal: signal ?? AbortSignal.timeout(10_000),
+    },
+  ).catch(() => null);
+  return Boolean(closeRes?.ok);
+}
+
 /**
  * Closes ONLY competing open PRs carrying the `slot-allocation` label.
  * Non-slot-allocation PRs remain open for the newly appointed maintainer.
@@ -672,28 +709,273 @@ export async function closeCompetingSlotPullRequests({
   );
   const closed = [];
   for (const pr of competing) {
-    await fetchImpl(
-      `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues/${pr.number}/comments`,
-      {
-        method: 'POST',
-        headers: { ...ghHeaders(token), 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          body: `This slot has been booked by @${winnerLogin} (PR #${winningPrNumber}), so this \`${SLOT_ALLOCATION_LABEL}\` proposal PR is now closed. Non-slot PRs remain open for the new maintainer!`,
-        }),
-        signal: signal ?? AbortSignal.timeout(10_000),
-      },
-    ).catch(() => {});
+    const ok = await closePullRequest({
+      owner,
+      repo,
+      prNumber: pr.number,
+      comment: `This slot has been booked by @${winnerLogin} (PR #${winningPrNumber}), so this \`${SLOT_ALLOCATION_LABEL}\` proposal PR is now closed. Non-slot PRs remain open for the new maintainer!`,
+      token,
+      fetchImpl,
+      signal,
+    });
+    if (ok) closed.push(pr.number);
+  }
+  return closed;
+}
 
-    const closeRes = await fetchImpl(
-      `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${pr.number}`,
-      {
-        method: 'PATCH',
-        headers: { ...ghHeaders(token), 'Content-Type': 'application/json' },
-        body: JSON.stringify({ state: 'closed' }),
-        signal: signal ?? AbortSignal.timeout(10_000),
-      },
-    ).catch(() => null);
-    if (closeRes?.ok) closed.push(pr.number);
+function buildDuplicateSlotCloseComment({
+  authorLogin,
+  domainId,
+  reason,
+  primaryRepo,
+  primaryPrNumber,
+  booked = false,
+}) {
+  const mention = authorLogin ? `@${authorLogin}, you` : 'You';
+  if (booked) {
+    return `Congrats ${mention} were assigned **${primaryRepo}** (PR #${primaryPrNumber}) in \`${domainId}\`, so this duplicate \`${SLOT_ALLOCATION_LABEL}\` proposal is now closed.`;
+  }
+  if (reason === 'already_booked_domain') {
+    return `${mention} have already booked **${primaryRepo}** (PR #${primaryPrNumber}) in the \`${domainId}\` domain. Each contributor can hold at most one slot per domain, so this \`${SLOT_ALLOCATION_LABEL}\` PR has been automatically closed.`;
+  }
+  return `${mention} already have an open \`${SLOT_ALLOCATION_LABEL}\` PR in the \`${domainId}\` domain (**${primaryRepo} #${primaryPrNumber}**). Each contributor can keep only one open \`${SLOT_ALLOCATION_LABEL}\` PR per domain at a time — close your existing slot PR first if you want to apply here instead.`;
+}
+
+/**
+ * Enforces the 1-open-slot-PR-per-domain rule for an incoming/edited `slot-allocation` PR.
+ * Closes the incoming PR if the contributor already holds a booked slot or has an earlier
+ * open `slot-allocation` PR in the same domain, and closes any newer duplicates found.
+ */
+export async function enforceSingleOpenSlotPrPerDomain({
+  service,
+  config,
+  slot,
+  pull,
+  fetchImpl = globalThis.fetch,
+  signal,
+}) {
+  if (!service || !config?.githubOrgToken || !slot?.id || !slot?.domain_id || slot.status !== 'open') {
+    return { closed: false, reason: '', existing_repo: '', existing_pr: null, closed_others: [] };
+  }
+  if (!pull?.number || !hasSlotAllocationLabel(pull)) {
+    return { closed: false, reason: '', existing_repo: '', existing_pr: null, closed_others: [] };
+  }
+  const authorKey = slotAuthorKey(pull.user?.id, pull.user?.login);
+  const authorLogin = String(pull.user?.login || '');
+  if (!authorKey) {
+    return { closed: false, reason: '', existing_repo: '', existing_pr: null, closed_others: [] };
+  }
+
+  const domainSlots = await service.rest(
+    `domain_slots?select=id,domain_id,slot_number,repo_owner,repo_name,status,booked_by_github_id,booked_by_login,booked_pr_number&domain_id=eq.${encodeURIComponent(slot.domain_id)}&order=slot_number`,
+  ).catch(() => []);
+  if (!Array.isArray(domainSlots) || domainSlots.length === 0) {
+    return { closed: false, reason: '', existing_repo: '', existing_pr: null, closed_others: [] };
+  }
+
+  const otherOpenSlots = domainSlots.filter((s) => s.status === 'open' && s.id !== slot.id);
+  const readToken = config.githubOrgToken || config.githubReadToken;
+  const openPrsBySlotId = new Map([[slot.id, [pull]]]);
+  await Promise.all(
+    otherOpenSlots.map(async (other) => {
+      const pulls = await listSlotPullRequests({
+        owner: other.repo_owner,
+        repo: other.repo_name,
+        token: readToken,
+        state: 'open',
+        fetchImpl,
+        signal,
+      }).catch(() => []);
+      openPrsBySlotId.set(other.id, pulls);
+    }),
+  );
+
+  const conflicts = analyzeDomainSlotPrConflicts({ domainSlots, openPrsBySlotId });
+  const incomingConflict = conflicts.get(`${slot.id}:${pull.number}`);
+  const closed_others = [];
+
+  for (const other of otherOpenSlots) {
+    for (const otherPr of openPrsBySlotId.get(other.id) || []) {
+      if (slotAuthorKey(otherPr.user?.id, otherPr.user?.login) !== authorKey) continue;
+      const otherConflict = conflicts.get(`${other.id}:${otherPr.number}`);
+      if (otherConflict && (otherConflict.kind === 'already_booked' || otherConflict.kind === 'duplicate_open')) {
+        const ok = await closePullRequest({
+          owner: other.repo_owner,
+          repo: other.repo_name,
+          prNumber: otherPr.number,
+          comment: buildDuplicateSlotCloseComment({
+            authorLogin: otherPr.user?.login || authorLogin,
+            domainId: slot.domain_id,
+            reason: otherConflict.kind === 'already_booked' ? 'already_booked_domain' : 'duplicate_open_slot_pr',
+            primaryRepo: otherConflict.primary_repo,
+            primaryPrNumber: otherConflict.primary_pr_number,
+          }),
+          token: config.githubOrgToken,
+          fetchImpl,
+          signal,
+        });
+        if (ok) closed_others.push({ repo_name: other.repo_name, pr_number: otherPr.number });
+      }
+    }
+  }
+
+  if (incomingConflict && (incomingConflict.kind === 'already_booked' || incomingConflict.kind === 'duplicate_open')) {
+    const reason = incomingConflict.kind === 'already_booked'
+      ? 'already_booked_domain'
+      : 'duplicate_open_slot_pr';
+    const closed = await closePullRequest({
+      owner: slot.repo_owner,
+      repo: slot.repo_name,
+      prNumber: pull.number,
+      comment: buildDuplicateSlotCloseComment({
+        authorLogin,
+        domainId: slot.domain_id,
+        reason,
+        primaryRepo: incomingConflict.primary_repo,
+        primaryPrNumber: incomingConflict.primary_pr_number,
+      }),
+      token: config.githubOrgToken,
+      fetchImpl,
+      signal,
+    });
+    if (closed) {
+      return {
+        closed: true,
+        reason,
+        existing_repo: incomingConflict.primary_repo,
+        existing_pr: incomingConflict.primary_pr_number,
+        closed_others,
+      };
+    }
+  }
+
+  return { closed: false, reason: '', existing_repo: '', existing_pr: null, closed_others };
+}
+
+/**
+ * Closes any remaining open `slot-allocation` PRs opened by the slot winner
+ * across other open slots in the same domain once a slot has been booked.
+ */
+export async function closeAuthorOtherOpenSlotPullRequestsInDomain({
+  service,
+  config,
+  slot,
+  winningPrNumber,
+  authorGithubId,
+  authorLogin,
+  fetchImpl = globalThis.fetch,
+  signal,
+}) {
+  if (!service || !config?.githubOrgToken || !slot?.domain_id) return [];
+  const authorKey = slotAuthorKey(authorGithubId, authorLogin);
+  if (!authorKey) return [];
+
+  const otherOpenSlots = await service.rest(
+    `domain_slots?select=id,domain_id,slot_number,repo_owner,repo_name,status&domain_id=eq.${encodeURIComponent(slot.domain_id)}&status=eq.open&id=neq.${encodeURIComponent(slot.id)}`,
+  ).catch(() => []);
+  if (!Array.isArray(otherOpenSlots) || otherOpenSlots.length === 0) return [];
+
+  const closed = [];
+  await Promise.all(
+    otherOpenSlots.map(async (other) => {
+      const pulls = await listSlotPullRequests({
+        owner: other.repo_owner,
+        repo: other.repo_name,
+        token: config.githubOrgToken,
+        state: 'open',
+        fetchImpl,
+        signal,
+      }).catch(() => []);
+      for (const pr of pulls) {
+        if (!hasSlotAllocationLabel(pr)) continue;
+        if (slotAuthorKey(pr.user?.id, pr.user?.login) !== authorKey) continue;
+        const ok = await closePullRequest({
+          owner: other.repo_owner,
+          repo: other.repo_name,
+          prNumber: pr.number,
+          comment: buildDuplicateSlotCloseComment({
+            authorLogin: pr.user?.login || authorLogin,
+            domainId: slot.domain_id,
+            primaryRepo: slot.repo_name,
+            primaryPrNumber: winningPrNumber,
+            booked: true,
+          }),
+          token: config.githubOrgToken,
+          fetchImpl,
+          signal,
+        });
+        if (ok) closed.push({ repo_name: other.repo_name, pr_number: pr.number });
+      }
+    }),
+  );
+  return closed;
+}
+
+/**
+ * Closes any duplicate open `slot-allocation` PRs across open slots in the given slots list
+ * (either because the author already booked a slot in that domain, or opened >1 slot PR in it).
+ */
+export async function cleanupDuplicateOpenSlotPullRequests({
+  domainSlots = [],
+  config,
+  fetchImpl = globalThis.fetch,
+  signal,
+}) {
+  if (!config?.githubOrgToken || !Array.isArray(domainSlots) || domainSlots.length === 0) {
+    return [];
+  }
+  const openSlots = domainSlots.filter((s) => s?.status === 'open' && s.repo_owner && s.repo_name);
+  if (openSlots.length === 0) return [];
+
+  const openPrsBySlotId = new Map();
+  await Promise.all(
+    openSlots.map(async (slot) => {
+      const pulls = await listSlotPullRequests({
+        owner: slot.repo_owner,
+        repo: slot.repo_name,
+        token: config.githubOrgToken,
+        state: 'open',
+        fetchImpl,
+        signal,
+      }).catch(() => []);
+      openPrsBySlotId.set(slot.id, pulls);
+    }),
+  );
+
+  const conflicts = analyzeDomainSlotPrConflicts({ domainSlots, openPrsBySlotId });
+  if (conflicts.size === 0) return [];
+
+  const closed = [];
+  for (const slot of openSlots) {
+    for (const pr of openPrsBySlotId.get(slot.id) || []) {
+      const conflict = conflicts.get(`${slot.id}:${pr.number}`);
+      if (!conflict || (conflict.kind !== 'already_booked' && conflict.kind !== 'duplicate_open')) {
+        continue;
+      }
+      const ok = await closePullRequest({
+        owner: slot.repo_owner,
+        repo: slot.repo_name,
+        prNumber: pr.number,
+        comment: buildDuplicateSlotCloseComment({
+          authorLogin: pr.user?.login || '',
+          domainId: slot.domain_id,
+          reason: conflict.kind === 'already_booked' ? 'already_booked_domain' : 'duplicate_open_slot_pr',
+          primaryRepo: conflict.primary_repo,
+          primaryPrNumber: conflict.primary_pr_number,
+        }),
+        token: config.githubOrgToken,
+        fetchImpl,
+        signal,
+      });
+      if (ok) {
+        closed.push({
+          domain_id: slot.domain_id,
+          repo_name: slot.repo_name,
+          pr_number: pr.number,
+          reason: conflict.kind,
+        });
+      }
+    }
   }
   return closed;
 }

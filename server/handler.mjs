@@ -4,6 +4,8 @@ import { createCache } from './cache.mjs';
 import { clampPage, clampPageSize, filterLeaderboardCatalog, filterProjectCatalog } from './filter.mjs';
 import {
   addPullRequestLabels,
+  analyzeDomainSlotPrConflicts,
+  enforceSingleOpenSlotPrPerDomain,
   getPullRequest,
   getTeamMembershipState,
   GitHubOrgError,
@@ -755,6 +757,7 @@ export function createCampHandler({
               html_url: pr.html_url,
               created_at: pr.created_at,
               updated_at: pr.updated_at,
+              user_id: pr.user?.id ?? null,
               user_login: pr.user?.login || '',
               user_avatar: pr.user?.avatar_url || '',
               is_slot_allocation: hasSlotAllocationLabel(pr),
@@ -940,6 +943,7 @@ export function createCampHandler({
         }
 
         return {
+          slot_id: entry.repo_kind === 'open_slot' ? entry.slot_id : '',
           prs: pullsRes.items.map((pr) => ({
             ...entry,
             pr_number: pr.number,
@@ -947,6 +951,7 @@ export function createCampHandler({
             html_url: pr.html_url,
             created_at: pr.created_at,
             updated_at: pr.updated_at,
+            user_id: pr.user_id ?? null,
             user_login: pr.user_login,
             user_avatar: pr.user_avatar,
             is_slot_allocation: pr.is_slot_allocation,
@@ -965,8 +970,20 @@ export function createCampHandler({
       }),
     );
 
+    const openPrsBySlotId = new Map();
+    for (const item of perRepo) {
+      if (item.slot_id) openPrsBySlotId.set(item.slot_id, item.prs);
+    }
+    const conflicts = analyzeDomainSlotPrConflicts({ domainSlots: slots, openPrsBySlotId });
+
     const open_prs = perRepo
       .flatMap((r) => r.prs)
+      .map((pr) => ({
+        ...pr,
+        duplicate_slot_conflict: pr.repo_kind === 'open_slot' && pr.slot_id
+          ? (conflicts.get(`${pr.slot_id}:${pr.pr_number}`) || null)
+          : null,
+      }))
       .sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
     const open_issues = perRepo
       .flatMap((r) => r.issues)
@@ -976,6 +993,7 @@ export function createCampHandler({
       open_prs,
       open_issues,
       token_required_repos: Array.from(tokenRequiredMap.values()),
+      conflicts,
     };
   }
 
@@ -993,7 +1011,7 @@ export function createCampHandler({
       ).catch(() => []);
       if (Array.isArray(rows)) domainProjects = rows;
     }
-    const enrichedSlots = await Promise.all(
+    const rawSlots = await Promise.all(
       slots.map(async (slot) => {
         if (slot.status !== 'open') return { ...slot, open_prs: [] };
         const open_prs = await loadRepoOpenPulls(
@@ -1009,8 +1027,15 @@ export function createCampHandler({
     );
     const collected = await collectMentorRepoData(
       config,
-      { slots: enrichedSlots, projects: domainProjects, mentorToken, force, signal },
+      { slots: rawSlots, projects: domainProjects, mentorToken, force, signal },
     );
+    const enrichedSlots = rawSlots.map((slot) => ({
+      ...slot,
+      open_prs: (slot.open_prs || []).map((pr) => ({
+        ...pr,
+        duplicate_slot_conflict: collected.conflicts.get(`${slot.id}:${pr.number}`) || null,
+      })),
+    }));
     return {
       ...payload,
       slots: enrichedSlots,
@@ -1395,9 +1420,8 @@ export function createCampHandler({
     const service = createServiceClient(config, fetchImpl, request.signal);
     const repoId = Number(repo.id);
     if (
-      ['opened', 'edited', 'reopened'].includes(String(payload?.action || '')) &&
+      ['opened', 'edited', 'reopened', 'labeled'].includes(String(payload?.action || '')) &&
       pr.state === 'open' &&
-      !hasGitHubSlotLabel(pr) &&
       hasSlotAllocationLabel(pr)
     ) {
       const matches = Number.isSafeInteger(repoId) && repoId > 0
@@ -1408,18 +1432,53 @@ export function createCampHandler({
         ).catch(() => []);
       const slot = Array.isArray(matches) ? matches[0] : null;
       if (slot && config.githubOrgToken) {
-        const labeled = await addPullRequestLabels({
-          owner: slot.repo_owner,
-          repo: slot.repo_name,
-          prNumber: pr.number,
-          token: config.githubOrgToken,
+        const enforced = await enforceSingleOpenSlotPrPerDomain({
+          service,
+          config,
+          slot,
+          pull: pr,
           fetchImpl,
           signal: request.signal,
-        });
+        }).catch(() => ({
+          closed: false,
+          reason: '',
+          existing_repo: '',
+          existing_pr: null,
+          closed_others: [],
+        }));
+        if (enforced.closed) {
+          cache.invalidateByTag('public');
+          cache.invalidateByTag('auth');
+          cache.invalidateByTag('user-progress');
+          return {
+            ok: true,
+            closed_duplicate_slot_pr: pr.number,
+            duplicate_reason: enforced.reason,
+            existing_repo: enforced.existing_repo,
+            existing_pr: enforced.existing_pr,
+            closed_other_slot_prs: enforced.closed_others,
+          };
+        }
+        const labeled = !hasGitHubSlotLabel(pr)
+          ? await addPullRequestLabels({
+            owner: slot.repo_owner,
+            repo: slot.repo_name,
+            prNumber: pr.number,
+            token: config.githubOrgToken,
+            fetchImpl,
+            signal: request.signal,
+          })
+          : false;
         cache.invalidateByTag('public');
         cache.invalidateByTag('auth');
         cache.invalidateByTag('user-progress');
-        return { ok: true, labeled_slot_pr: labeled ? pr.number : null };
+        return {
+          ok: true,
+          labeled_slot_pr: labeled ? pr.number : null,
+          ...(enforced.closed_others.length > 0
+            ? { closed_other_slot_prs: enforced.closed_others }
+            : {}),
+        };
       }
       return { ok: true, ignored: true };
     }

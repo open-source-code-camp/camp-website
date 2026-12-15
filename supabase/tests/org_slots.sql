@@ -36,6 +36,46 @@ select public.test_expect_error(
   'already booked'
 );
 
+-- Same GitHub user cannot book a second slot in the same domain (ai-ml)
+select public.provision_domain_slot(
+  '00000000-0000-0000-0000-000000000001',
+  'ai-ml',
+  2,
+  'open-source-code-camp',
+  'ai-ml-slot-2',
+  'https://github.com/open-source-code-camp/ai-ml-slot-2',
+  7002
+);
+select public.test_expect_error(
+  $cmd$select public.book_domain_slot((select id from public.domain_slots where github_repo_id = 7002), 3, 8888, 'gh-only-maintainer', 'Second AI Slot', 'Same contributor trying to book another slot in the same domain.', array['Python'], 'Docs', '', '2026-03-06T00:00:00Z', null, '00000000-0000-0000-0000-000000000001')$cmd$,
+  'already booked ai-ml-slot-1'
+);
+
+-- Same GitHub user CAN still book 1 slot in a different domain (web-dev)
+select public.provision_domain_slot(
+  '00000000-0000-0000-0000-000000000001',
+  'web-dev',
+  1,
+  'open-source-code-camp',
+  'web-dev-slot-1',
+  'https://github.com/open-source-code-camp/web-dev-slot-1',
+  7003
+);
+select public.book_domain_slot(
+  (select id from public.domain_slots where github_repo_id = 7003),
+  4,
+  8888,
+  'gh-only-maintainer',
+  'Web Slot Project',
+  'A web development project maintained separately from the AI domain slot.',
+  array['TypeScript'],
+  'UI components and tests',
+  '',
+  '2026-03-06T00:00:00Z',
+  null,
+  '00000000-0000-0000-0000-000000000001'
+);
+
 -- Pre-login user signs in later: slot and project owner_id link automatically
 reset role;
 insert into auth.users(id) values('00000000-0000-0000-0000-000000000088');

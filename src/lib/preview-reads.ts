@@ -1,4 +1,5 @@
 import { type Activity, type AdminResourceSubmission, type CampData, type Profile, type ReadResults, type Role, type SyncHealth, teamSlugForDomain } from '../types';
+import { analyzeDomainSlotPrConflicts } from '../../server/auto-label.mjs';
 import { parseResourceProofUrl } from './resources';
 import { rankAt, slotsUsed, summarize } from './rules';
 
@@ -320,6 +321,14 @@ export function previewRead<N extends keyof ReadResults>(
             booked_project_title: projects.find((p) => p.id === s.booked_project_id)?.title || '',
           })),
       }));
+      const slotConflictMap = analyzeDomainSlotPrConflicts({
+        domainSlots: slots,
+        openPrsBySlotId: new Map(
+          slots
+            .filter((s) => s.status === 'open')
+            .map((s) => [s.id, s.open_prs || []]),
+        ),
+      });
       const mentor_open_prs = slots
         .filter((s) => mentorDomainSet.has(s.domain_id))
         .flatMap((s) =>
@@ -338,9 +347,13 @@ export function previewRead<N extends keyof ReadResults>(
             html_url: pr.html_url,
             created_at: pr.created_at,
             updated_at: pr.updated_at,
+            user_id: pr.user_id ?? null,
             user_login: pr.user_login,
             user_avatar: pr.user_avatar,
             is_slot_allocation: pr.is_slot_allocation,
+            duplicate_slot_conflict: s.status === 'open'
+              ? (slotConflictMap.get(`${s.id}:${pr.number}`) || null)
+              : null,
           }))
         );
       const mentor_open_issues = mentored_projects
@@ -433,13 +446,30 @@ export function previewRead<N extends keyof ReadResults>(
           (!args.p_domain || p.domain_id === args.p_domain)
         ),
       );
+      const assignedSlots = slots.filter((s) =>
+        assigned.some((d) => d.id === s.domain_id) &&
+        (!args.p_domain || s.domain_id === args.p_domain)
+      );
+      const reviewConflictMap = analyzeDomainSlotPrConflicts({
+        domainSlots: assignedSlots,
+        openPrsBySlotId: new Map(
+          assignedSlots
+            .filter((s) => s.status === 'open')
+            .map((s) => [s.id, s.open_prs || []]),
+        ),
+      });
       result = {
         projects: list.items,
         domains: assigned,
-        slots: slots.filter((s) =>
-          assigned.some((d) => d.id === s.domain_id) &&
-          (!args.p_domain || s.domain_id === args.p_domain)
-        ),
+        slots: assignedSlots.map((s) => ({
+          ...s,
+          open_prs: (s.open_prs || []).map((pr) => ({
+            ...pr,
+            duplicate_slot_conflict: s.status === 'open'
+              ? (reviewConflictMap.get(`${s.id}:${pr.number}`) || null)
+              : null,
+          })),
+        })),
         total: list.total,
         page,
         page_size: size,

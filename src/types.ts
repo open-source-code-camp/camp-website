@@ -163,15 +163,23 @@ export interface UserRole {
   user_id: string;
   role: 'mentor' | 'admin';
 }
+export interface SlotDuplicateConflict {
+  kind: 'already_booked' | 'multiple_open_primary' | 'duplicate_open';
+  primary_repo: string;
+  primary_pr_number: number | null;
+  duplicate_repos?: string[];
+}
 export interface SlotOpenPullRequest {
   number: number;
   title: string;
   html_url: string;
   created_at: string;
   updated_at: string;
+  user_id?: number | null;
   user_login: string;
   user_avatar: string;
   is_slot_allocation: boolean;
+  duplicate_slot_conflict?: SlotDuplicateConflict | null;
   parsed?: {
     title: string;
     description: string;
@@ -243,9 +251,11 @@ export interface MentorRepoOpenPr {
   html_url: string;
   created_at: string;
   updated_at?: string;
+  user_id?: number | null;
   user_login: string;
   user_avatar?: string;
   is_slot_allocation: boolean;
+  duplicate_slot_conflict?: SlotDuplicateConflict | null;
 }
 export interface MentorRepoOpenIssue {
   repo_kind: 'open_slot' | 'booked_slot' | 'mentor_personal';

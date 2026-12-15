@@ -5,6 +5,7 @@ export const SLOT_ALLOCATION_LABEL = 'slot-allocation';
 export const SLOT_PR_TEMPLATE_CONTENT = [
   '## Pull Request Type',
   '',
+  '<!-- Limit: 1 open slot-allocation PR per domain per contributor. Duplicate slot PRs in the same domain are auto-closed. -->',
   '- [ ] `slot-allocation` — Claim this slot and become maintainer (change `[ ]` to `[x]` to mark this PR as a slot proposal)',
   '',
   '## Labels (Optional — for contributor PRs)',
@@ -255,4 +256,110 @@ export function parseProposalFromPull(pull, fallbackRepoName = '') {
     has_custom_tech: hasCustomTech,
     has_custom_help: !isPlaceholderHelp,
   };
+}
+
+export function slotAuthorKey(userId, userLogin) {
+  const numericId = Number(userId);
+  if (Number.isSafeInteger(numericId) && numericId > 0) return `id:${numericId}`;
+  const login = String(userLogin || '').trim().toLowerCase();
+  return login ? `login:${login}` : '';
+}
+
+/**
+ * Identifies duplicate open `slot-allocation` PRs within each domain for the same GitHub author.
+ * Keeps the earliest open PR (by created_at ASC, slot_number ASC, pr_number ASC) as primary
+ * unless the author already holds a booked slot in that domain.
+ */
+export function analyzeDomainSlotPrConflicts({ domainSlots = [], openPrsBySlotId = new Map() }) {
+  const conflicts = new Map();
+  const slotsByDomain = new Map();
+  for (const slot of Array.isArray(domainSlots) ? domainSlots : []) {
+    if (!slot?.domain_id) continue;
+    const list = slotsByDomain.get(slot.domain_id) || [];
+    list.push(slot);
+    slotsByDomain.set(slot.domain_id, list);
+  }
+
+  for (const slots of slotsByDomain.values()) {
+    const bookedByAuthor = new Map();
+    for (const slot of slots) {
+      if (slot.status !== 'booked') continue;
+      const key = slotAuthorKey(slot.booked_by_github_id, slot.booked_by_login);
+      if (!key || bookedByAuthor.has(key)) continue;
+      bookedByAuthor.set(key, {
+        repo_name: slot.repo_name,
+        pr_number: slot.booked_pr_number ?? null,
+        slot_number: slot.slot_number ?? null,
+      });
+    }
+
+    const prsByAuthor = new Map();
+    for (const slot of slots) {
+      if (slot.status !== 'open') continue;
+      const pulls = openPrsBySlotId.get(slot.id) || [];
+      for (const pr of pulls) {
+        const isSlotAllocation = typeof pr.is_slot_allocation === 'boolean'
+          ? pr.is_slot_allocation
+          : hasSlotAllocationLabel(pr);
+        if (!isSlotAllocation) continue;
+        const prNumber = Number(pr.pr_number ?? pr.number);
+        const authorId = pr.user_id ?? pr.user?.id;
+        const authorLogin = pr.user_login ?? pr.user?.login ?? '';
+        const authorKey = slotAuthorKey(authorId, authorLogin);
+        if (!authorKey || !Number.isInteger(prNumber) || prNumber < 1) continue;
+        const list = prsByAuthor.get(authorKey) || [];
+        list.push({
+          slot_id: slot.id,
+          slot_number: Number(slot.slot_number || 0),
+          repo_owner: slot.repo_owner,
+          repo_name: slot.repo_name,
+          pr_number: prNumber,
+          created_at: String(pr.created_at || ''),
+          author_login: String(authorLogin || ''),
+        });
+        prsByAuthor.set(authorKey, list);
+      }
+    }
+
+    for (const [authorKey, authorPrs] of prsByAuthor.entries()) {
+      authorPrs.sort((a, b) => {
+        const timeA = Date.parse(a.created_at || '') || 0;
+        const timeB = Date.parse(b.created_at || '') || 0;
+        if (timeA !== timeB) return timeA - timeB;
+        if (a.slot_number !== b.slot_number) return a.slot_number - b.slot_number;
+        return a.pr_number - b.pr_number;
+      });
+
+      const booked = bookedByAuthor.get(authorKey);
+      if (booked) {
+        for (const item of authorPrs) {
+          conflicts.set(`${item.slot_id}:${item.pr_number}`, {
+            kind: 'already_booked',
+            primary_repo: booked.repo_name,
+            primary_pr_number: booked.pr_number,
+          });
+        }
+        continue;
+      }
+
+      if (authorPrs.length > 1) {
+        const [primary, ...duplicates] = authorPrs;
+        conflicts.set(`${primary.slot_id}:${primary.pr_number}`, {
+          kind: 'multiple_open_primary',
+          primary_repo: primary.repo_name,
+          primary_pr_number: primary.pr_number,
+          duplicate_repos: duplicates.map((d) => `${d.repo_name} #${d.pr_number}`),
+        });
+        for (const dup of duplicates) {
+          conflicts.set(`${dup.slot_id}:${dup.pr_number}`, {
+            kind: 'duplicate_open',
+            primary_repo: primary.repo_name,
+            primary_pr_number: primary.pr_number,
+          });
+        }
+      }
+    }
+  }
+
+  return conflicts;
 }

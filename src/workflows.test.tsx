@@ -472,4 +472,57 @@ describe('camp preview workflows', () => {
       expect(screen.getByRole('status').textContent).toContain('Verified Basic Foundation Plan for @you')
     );
   });
+  it('blocks duplicate open slot-allocation PRs per user in the same domain and cleans them up when primary slot is booked', async () => {
+    const seed = initialDemo();
+    const webSlot3 = seed.slots!.find((s) => s.id === 'demo-slot-web-dev-3')!;
+    seed.slots!.push({
+      ...webSlot3,
+      id: 'demo-slot-web-dev-4',
+      slot_number: 4,
+      repo_name: 'web-dev-slot-4',
+      repo_url: 'https://github.com/open-source-code-camp/web-dev-slot-4',
+      github_repo_id: 850099,
+      open_prs: [
+        {
+          number: 9,
+          title: 'Second Web Slot Attempt',
+          html_url: 'https://github.com/open-source-code-camp/web-dev-slot-4/pull/9',
+          created_at: '2026-12-10T00:00:00Z',
+          updated_at: '2026-12-10T00:00:00Z',
+          user_login: 'camp-builder',
+          user_avatar: '',
+          is_slot_allocation: true,
+        },
+      ],
+    });
+    localStorage.setItem(DEMO_KEY, JSON.stringify(seed));
+
+    window.history.replaceState({}, '', '/dashboard');
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: 'Explore preview workspace' }));
+    fireEvent.change(screen.getByRole('combobox', { name: 'View as' }), {
+      target: { value: 'mentor' },
+    });
+    fireEvent.click(screen.getByRole('link', { name: 'Mentor review' }));
+
+    const duplicateBadge = screen.getAllByText(/Duplicate slot PR — earliest open PR is web-dev-slot-3 #1/)[0];
+    expect(duplicateBadge).toBeTruthy();
+    const duplicateRow = duplicateBadge.closest('.slot-pr-item') as HTMLElement;
+    const duplicateBtn = within(duplicateRow).getByRole('button', { name: /Duplicate slot PR/ }) as HTMLButtonElement;
+    expect(duplicateBtn.disabled).toBe(true);
+
+    const primaryBadge = screen.getAllByText(/Primary open PR \(also applied on web-dev-slot-4 #9\)/)[0];
+    const primaryRow = primaryBadge.closest('.slot-pr-item') as HTMLElement;
+    const primaryBtn = within(primaryRow).getByRole('button', { name: 'Accept, Merge & Book Slot' }) as HTMLButtonElement;
+    expect(primaryBtn.disabled).toBe(false);
+
+    // Booking the primary slot removes the same contributor's duplicate PR from web-dev-slot-4
+    // while leaving their slot application in ai-ml-slot-3 untouched.
+    fireEvent.click(primaryBtn);
+    await waitFor(() =>
+      expect(screen.getByRole('status').textContent).toContain('Slot #3 booked for @camp-builder')
+    );
+    expect(screen.queryByText('#9 Second Web Slot Attempt')).toBeNull();
+    expect(screen.getByText(/ai-ml-slot-3/)).toBeTruthy();
+  });
 });

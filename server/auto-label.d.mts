@@ -34,3 +34,16 @@ export declare function parseProposalFromPull(
   has_custom_tech: boolean;
   has_custom_help: boolean;
 };
+
+export interface SlotDuplicateConflict {
+  kind: 'already_booked' | 'multiple_open_primary' | 'duplicate_open';
+  primary_repo: string;
+  primary_pr_number: number | null;
+  duplicate_repos?: string[];
+}
+
+export declare function slotAuthorKey(userId: unknown, userLogin: unknown): string;
+export declare function analyzeDomainSlotPrConflicts(input: {
+  domainSlots?: readonly object[];
+  openPrsBySlotId?: ReadonlyMap<string, readonly object[]>;
+}): Map<string, SlotDuplicateConflict>;

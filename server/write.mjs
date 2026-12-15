@@ -2,6 +2,8 @@ import {
   addPullRequestLabels,
   addUserToOrgTeam,
   buildNewIssueUrl,
+  cleanupDuplicateOpenSlotPullRequests,
+  closeAuthorOtherOpenSlotPullRequestsInDomain,
   closeCompetingSlotPullRequests,
   createOrGetSlotRepo,
   createRepoIssue,
@@ -20,6 +22,7 @@ import {
   parseProposalFromPull,
   removeRepoCollaborator,
   removeUserFromOrgTeam,
+  slotAuthorKey,
   teamSlugForDomain,
 } from './github-org.mjs';
 import { isGenericCommitTitle } from './auto-label.mjs';
@@ -294,15 +297,27 @@ export async function finalizeSlotBooking({
     }).catch(() => false);
   }
 
-  const closedPrs = await closeCompetingSlotPullRequests({
-    owner: slot.repo_owner,
-    repo: slot.repo_name,
-    winningPrNumber: pull.number,
-    winnerLogin: authorLogin,
-    token: config.githubOrgToken || token,
-    fetchImpl,
-    signal,
-  }).catch(() => []);
+  const [closedPrs, closedOtherSlotPrs] = await Promise.all([
+    closeCompetingSlotPullRequests({
+      owner: slot.repo_owner,
+      repo: slot.repo_name,
+      winningPrNumber: pull.number,
+      winnerLogin: authorLogin,
+      token: config.githubOrgToken || token,
+      fetchImpl,
+      signal,
+    }).catch(() => []),
+    closeAuthorOtherOpenSlotPullRequestsInDomain({
+      service,
+      config,
+      slot,
+      winningPrNumber: pull.number,
+      authorGithubId,
+      authorLogin,
+      fetchImpl,
+      signal,
+    }).catch(() => []),
+  ]);
 
   return {
     project_id: projectId,
@@ -311,10 +326,11 @@ export async function finalizeSlotBooking({
     maintainer_login: authorLogin,
     maintainer_granted: granted,
     closed_competing_prs: closedPrs,
+    closed_author_other_slot_prs: closedOtherSlotPrs,
   };
 }
 
-export async function reconcileOpenSlots({
+async function reconcileAndCleanupSlots({
   config,
   service,
   domainFilter = null,
@@ -369,6 +385,28 @@ export async function reconcileOpenSlots({
     }
   }
 
+  let closedDuplicates = [];
+  if (config.githubOrgToken && Array.isArray(openSlots) && openSlots.length > 0) {
+    const bookedIds = new Set(booked.map((b) => b.slot_id));
+    const domainFilterClause = domainFilter
+      ? `&domain_id=eq.${encodeURIComponent(domainFilter)}`
+      : '';
+    const bookedSlots = await service.rest(
+      `domain_slots?select=id,domain_id,slot_number,repo_owner,repo_name,status,booked_by_github_id,booked_by_login,booked_pr_number&status=eq.booked${domainFilterClause}`,
+    ).catch(() => []);
+    const currentOpen = openSlots.filter((s) => !bookedIds.has(s.id));
+    const allDomainSlots = [
+      ...(Array.isArray(bookedSlots) ? bookedSlots : []),
+      ...currentOpen,
+    ];
+    closedDuplicates = await cleanupDuplicateOpenSlotPullRequests({
+      domainSlots: allDomainSlots,
+      config,
+      fetchImpl,
+      signal,
+    }).catch(() => []);
+  }
+
   // Retry collaborator grant on any booked slots where maintain permission is pending.
   if (config.githubOrgToken) {
     const pendingGrant = await service.rest(
@@ -393,6 +431,11 @@ export async function reconcileOpenSlots({
     }
   }
 
+  return { booked, closedDuplicates };
+}
+
+export async function reconcileOpenSlots(options) {
+  const { booked } = await reconcileAndCleanupSlots(options);
   return booked;
 }
 
@@ -871,6 +914,21 @@ export async function handleCampWrite({
           fetchImpl,
           signal,
         });
+        const authorKey = slotAuthorKey(pull?.user?.id, pull?.user?.login);
+        if (authorKey) {
+          const domainBooked = await service.rest(
+            `domain_slots?select=id,repo_name,booked_pr_number,booked_by_github_id,booked_by_login&domain_id=eq.${encodeURIComponent(slot.domain_id)}&status=eq.booked`,
+          ).catch(() => []);
+          const existing = (Array.isArray(domainBooked) ? domainBooked : []).find((row) =>
+            slotAuthorKey(row.booked_by_github_id, row.booked_by_login) === authorKey
+          );
+          if (existing) {
+            throw new WriteHttpError(
+              409,
+              `@${pull?.user?.login || 'This contributor'} has already booked ${existing.repo_name} (PR #${existing.booked_pr_number}) in the ${slot.domain_id} domain. Only one slot per domain is allowed.`,
+            );
+          }
+        }
         if (!pull.merged_at) {
           if (pull.state !== 'open') {
             throw new WriteHttpError(400, 'This pull request is closed and cannot be merged.');
@@ -912,7 +970,7 @@ export async function handleCampWrite({
     }
     case 'sync_slots': {
       const domainId = body.domain_id ? domain(body.domain_id) : null;
-      const booked = await reconcileOpenSlots({
+      const { booked, closedDuplicates } = await reconcileAndCleanupSlots({
         config,
         service,
         domainFilter: domainId,
@@ -1007,7 +1065,13 @@ export async function handleCampWrite({
           }
         }
       }
-      return { booked, templates_updated: templatesUpdated, workflows_updated: workflowsUpdated, warnings };
+      return {
+        booked,
+        closed_duplicates: closedDuplicates,
+        templates_updated: templatesUpdated,
+        workflows_updated: workflowsUpdated,
+        warnings,
+      };
     }
     case 'review_project': {
       if (!['approved', 'rejected', 'changes_requested'].includes(body.decision)) {

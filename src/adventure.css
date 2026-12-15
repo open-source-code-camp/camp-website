@@ -2037,10 +2037,12 @@ textarea:focus-visible {
   color: var(--amber);
 }
 .resource-hint-error,
-.resource-duplicate-flag {
+.resource-duplicate-flag,
+.slot-conflict-flag {
   color: #f39a8e;
 }
-.resource-duplicate-flag {
+.resource-duplicate-flag,
+.slot-conflict-flag {
   display: inline-block;
   margin-top: 6px;
   padding: 4px 9px;
@@ -2049,6 +2051,16 @@ textarea:focus-visible {
   border: 1px solid rgba(243, 154, 142, .45);
   font-size: .78rem;
   font-weight: 600;
+}
+.slot-conflict-note {
+  display: inline-block;
+  margin-top: 6px;
+  padding: 4px 9px;
+  border-radius: 6px;
+  background: rgba(212, 160, 74, .12);
+  border: 1px solid rgba(212, 160, 74, .45);
+  color: #f5dfb2;
+  font-size: .78rem;
 }
 .resource-review-note {
   margin: 6px 0 0;

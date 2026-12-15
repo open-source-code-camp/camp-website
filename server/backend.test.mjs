@@ -15,6 +15,7 @@ import {
   teamSlugForDomain,
 } from './github-org.mjs';
 import {
+  analyzeDomainSlotPrConflicts,
   buildGitHubNewFileUrl,
   MENTOR_AUTO_LABEL_WORKFLOW_CONTENT,
   MENTOR_PR_TEMPLATE_CONTENT,
@@ -2470,5 +2471,246 @@ test('get_admin_overview enriches Drive screenshots, flags duplicates, and fetch
     'Introduction to GitHub',
     'Communicate using Markdown',
   ]);
+});
+
+test('enforce single open slot-allocation PR per user per domain in analysis, webhook, sync_slots, and book_slot_pr', async () => {
+  // Pure per-domain conflict analysis: allows 1 open PR per domain, flags 2nd open PR in same domain
+  const conflicts = analyzeDomainSlotPrConflicts({
+    domainSlots: [
+      { id: 'w1', domain_id: 'web-dev', slot_number: 1, repo_name: 'web-dev-slot-1', status: 'open' },
+      { id: 'w2', domain_id: 'web-dev', slot_number: 2, repo_name: 'web-dev-slot-2', status: 'open' },
+      { id: 'a1', domain_id: 'ai-ml', slot_number: 1, repo_name: 'ai-ml-slot-1', status: 'open' },
+    ],
+    openPrsBySlotId: new Map([
+      [
+        'w1',
+        [{ number: 2, created_at: '2026-12-15T08:00:00Z', user_id: 5001, user_login: 'student', is_slot_allocation: true }],
+      ],
+      [
+        'w2',
+        [{ number: 5, created_at: '2026-12-15T08:05:00Z', user_id: 5001, user_login: 'student', is_slot_allocation: true }],
+      ],
+      [
+        'a1',
+        [{ number: 1, created_at: '2026-12-15T08:10:00Z', user_id: 5001, user_login: 'student', is_slot_allocation: true }],
+      ],
+    ]),
+  });
+  assert.equal(conflicts.get('w1:2')?.kind, 'multiple_open_primary');
+  assert.equal(conflicts.get('w2:5')?.kind, 'duplicate_open');
+  assert.equal(conflicts.get('w2:5')?.primary_repo, 'web-dev-slot-1');
+  assert.equal(conflicts.get('a1:1'), undefined);
+
+  // Webhook auto-closes duplicate slot-allocation PR opened in the same domain while keeping earliest open
+  const webhookClosed = [];
+  const webhookComments = [];
+  const webhookSecret = 'hook-secret';
+  const webSlots = [
+    {
+      id: '33333333-3333-4333-8333-333333333301',
+      domain_id: 'web-dev',
+      slot_number: 1,
+      repo_owner: 'open-source-code-camp',
+      repo_name: 'web-dev-slot-1',
+      github_repo_id: 7101,
+      status: 'open',
+    },
+    {
+      id: '33333333-3333-4333-8333-333333333302',
+      domain_id: 'web-dev',
+      slot_number: 2,
+      repo_owner: 'open-source-code-camp',
+      repo_name: 'web-dev-slot-2',
+      github_repo_id: 7102,
+      status: 'open',
+    },
+  ];
+  const handler = createCampHandler({
+    env: {
+      SUPABASE_URL: 'https://example.supabase.co',
+      SUPABASE_ANON_KEY: 'anon-key',
+      SUPABASE_SERVICE_ROLE_KEY: 'service-role-key',
+      GITHUB_ORG_TOKEN: 'gh-org-token',
+      GITHUB_WEBHOOK_SECRET: webhookSecret,
+    },
+    fetchImpl: async (input, init = {}) => {
+      const url = String(input);
+      if (url.endsWith('/auth/v1/user')) {
+        return new Response(
+          JSON.stringify({ id: 'mentor-1', identities: [{ provider: 'github', identity_data: { sub: '2001' } }] }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/rest/v1/profiles?select=github_id,username')) {
+        return new Response(JSON.stringify([{ github_id: 2001, username: 'camp-mentor' }]), { status: 200 });
+      }
+      if (url.endsWith('/rest/v1/rpc/check_api_rate_limit')) {
+        return new Response('null', { status: 200 });
+      }
+      if (url.includes('/rest/v1/user_roles?') && url.includes('role=eq.admin')) {
+        return new Response('[]', { status: 200 });
+      }
+      if (url.includes('/rest/v1/domain_mentors?')) {
+        return new Response(JSON.stringify([{ domain_id: 'web-dev' }]), { status: 200 });
+      }
+      if (url.includes('/rest/v1/domain_slots?select=*&status=eq.open&github_repo_id=eq.7102')) {
+        return new Response(JSON.stringify([webSlots[1]]), { status: 200 });
+      }
+      if (url.includes('/rest/v1/domain_slots?select=*&id=eq.33333333-3333-4333-8333-333333333302')) {
+        return new Response(JSON.stringify([webSlots[1]]), { status: 200 });
+      }
+      if (url.includes('/rest/v1/domain_slots?') && url.includes('status=eq.booked')) {
+        return new Response(
+          JSON.stringify([
+            {
+              id: 'slot-w1-booked',
+              domain_id: 'web-dev',
+              slot_number: 1,
+              repo_name: 'web-dev-slot-1',
+              status: 'booked',
+              booked_by_github_id: 6006,
+              booked_by_login: 'booked-student',
+              booked_pr_number: 9,
+            },
+          ]),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/rest/v1/domain_slots?') && url.includes('domain_id=eq.web-dev')) {
+        return new Response(JSON.stringify(webSlots), { status: 200 });
+      }
+      if (
+        url.startsWith('https://api.github.com/repos/open-source-code-camp/web-dev-slot-1/pulls?state=open')
+      ) {
+        return new Response(
+          JSON.stringify([
+            {
+              number: 2,
+              created_at: '2026-12-15T08:00:00Z',
+              labels: [{ name: 'slot-allocation' }],
+              user: { id: 5001, login: 'student' },
+            },
+          ]),
+          { status: 200 },
+        );
+      }
+      if (
+        url.startsWith('https://api.github.com/repos/open-source-code-camp/web-dev-slot-2/pulls?state=open')
+      ) {
+        return new Response(
+          JSON.stringify([
+            {
+              number: 5,
+              created_at: '2026-12-15T08:05:00Z',
+              labels: [{ name: 'slot-allocation' }],
+              user: { id: 5001, login: 'student' },
+            },
+          ]),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/pulls?state=closed')) {
+        return new Response('[]', { status: 200 });
+      }
+      if (url.includes('/contents/.github/')) {
+        return new Response('{}', { status: 200 });
+      }
+      if (url.endsWith('/labels')) {
+        return new Response('{}', { status: 201 });
+      }
+      if (
+        url === 'https://api.github.com/repos/open-source-code-camp/web-dev-slot-2/pulls/5' &&
+        (!init.method || init.method === 'GET')
+      ) {
+        return new Response(
+          JSON.stringify({
+            number: 5,
+            state: 'open',
+            labels: [{ name: 'slot-allocation' }],
+            user: { id: 6006, login: 'booked-student' },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/issues/') && url.endsWith('/comments')) {
+        webhookComments.push({ url, body: JSON.parse(String(init.body)).body });
+        return new Response('{}', { status: 201 });
+      }
+      if (url.includes('/pulls/') && init.method === 'PATCH') {
+        webhookClosed.push(url);
+        return new Response('{}', { status: 200 });
+      }
+      if (url.endsWith('/merge')) {
+        throw new Error('Should never merge PR when contributor already booked a slot in this domain');
+      }
+      return new Response('{}', { status: 500 });
+    },
+  });
+
+  const payload = JSON.stringify({
+    action: 'opened',
+    repository: { id: 7102, name: 'web-dev-slot-2', owner: { login: 'open-source-code-camp' } },
+    pull_request: {
+      number: 5,
+      state: 'open',
+      created_at: '2026-12-15T08:05:00Z',
+      title: '[slot-allocation] Second slot try',
+      body: '- [x] `slot-allocation`\n\nTrying to grab a second slot in the same domain.',
+      labels: [],
+      user: { id: 5001, login: 'student' },
+    },
+  });
+  const sig = 'sha256=' + createHmac('sha256', webhookSecret).update(payload).digest('hex');
+  const webhookRes = await handler(
+    new Request('https://camp.example/api/webhooks/github', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-github-event': 'pull_request',
+        'x-hub-signature-256': sig,
+      },
+      body: payload,
+    }),
+  );
+  assert.equal(webhookRes.status, 200);
+  const webhookBody = await webhookRes.json();
+  assert.equal(webhookBody.closed_duplicate_slot_pr, 5);
+  assert.equal(webhookBody.duplicate_reason, 'duplicate_open_slot_pr');
+  assert.equal(webhookBody.existing_repo, 'web-dev-slot-1');
+  assert.equal(webhookBody.existing_pr, 2);
+  assert.equal(webhookClosed.some((u) => u.endsWith('/web-dev-slot-2/pulls/5')), true);
+  assert.match(webhookComments[0].body, /only one open/i);
+
+  // Mentor attempting to merge & book slot-w2 for a contributor who already holds a slot in web-dev is blocked BEFORE GitHub merge
+  const bookBlockedRes = await handler(
+    new Request('https://camp.example/api/camp/write', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'book_slot_pr',
+        slot_id: '33333333-3333-4333-8333-333333333302',
+        pr_number: 5,
+      }),
+    }),
+  );
+  assert.equal(bookBlockedRes.status, 409);
+  const bookBlockedBody = await bookBlockedRes.json();
+  assert.match(bookBlockedBody.error, /Only one slot per domain/);
+
+  // sync_slots also sweeps & closes duplicate open slot-allocation PRs across open domain slots
+  webhookClosed.length = 0;
+  const syncRes = await handler(
+    new Request('https://camp.example/api/camp/write', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'sync_slots', domain_id: 'web-dev' }),
+    }),
+  );
+  assert.equal(syncRes.status, 200);
+  const syncBody = await syncRes.json();
+  assert.equal(syncBody.closed_duplicates.length, 1);
+  assert.equal(syncBody.closed_duplicates[0].repo_name, 'web-dev-slot-2');
+  assert.equal(syncBody.closed_duplicates[0].pr_number, 5);
+  assert.equal(webhookClosed.some((u) => u.endsWith('/web-dev-slot-2/pulls/5')), true);
 });
 

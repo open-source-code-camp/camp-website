@@ -127,4 +127,35 @@ describe('preview mirrors camp read contracts', () => {
     expect(board.items[1].username).toBe(a.username);
     expect(board.items[1].quality_score).toBe(0);
   });
+  it('flags duplicate open slot PRs for the same author inside a domain', () => {
+    const { data, a } = fixture();
+    const mentor = data.profiles.find((p) => p.id === 'demo-user-4')!;
+    const existingWebSlot = data.slots!.find((s) => s.domain_id === 'web-dev')!;
+    data.slots!.push({
+      ...existingWebSlot,
+      id: 'demo-slot-web-dev-4',
+      slot_number: 4,
+      repo_name: 'web-dev-slot-4',
+      repo_url: 'https://github.com/open-source-code-camp/web-dev-slot-4',
+      github_repo_id: 850099,
+      open_prs: [
+        {
+          number: 9,
+          title: 'Second web slot attempt',
+          html_url: 'https://github.com/open-source-code-camp/web-dev-slot-4/pull/9',
+          created_at: '2026-12-09T00:00:00Z',
+          updated_at: '2026-12-09T00:00:00Z',
+          user_login: a.username,
+          user_avatar: '',
+          is_slot_allocation: true,
+        },
+      ],
+    });
+    const review = previewRead('list_review_proposals', {}, data, mentor, 'mentor');
+    const slot3 = review.slots!.find((s) => s.id === existingWebSlot.id)!;
+    const slot4 = review.slots!.find((s) => s.id === 'demo-slot-web-dev-4')!;
+    expect(slot3.open_prs![0].duplicate_slot_conflict?.kind).toBe('multiple_open_primary');
+    expect(slot4.open_prs![0].duplicate_slot_conflict?.kind).toBe('duplicate_open');
+    expect(slot4.open_prs![0].duplicate_slot_conflict?.primary_repo).toBe('web-dev-slot-3');
+  });
 });

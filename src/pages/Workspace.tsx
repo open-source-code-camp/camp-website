@@ -65,8 +65,33 @@ import {
   type ProposalInput,
   type ReviewDecision,
   type Role,
+  type SlotDuplicateConflict,
   teamSlugForDomain,
 } from '../types';
+
+function SlotConflictBadge({ conflict }: { conflict?: SlotDuplicateConflict | null }) {
+  if (!conflict) return null;
+  if (conflict.kind === 'already_booked') {
+    return (
+      <p className='slot-conflict-flag'>
+        Already booked {conflict.primary_repo}
+        {conflict.primary_pr_number ? ` (#${conflict.primary_pr_number})` : ''} in this domain
+      </p>
+    );
+  }
+  if (conflict.kind === 'duplicate_open') {
+    return (
+      <p className='slot-conflict-flag'>
+        Duplicate slot PR — earliest open PR is {conflict.primary_repo} #{conflict.primary_pr_number}
+      </p>
+    );
+  }
+  return (
+    <p className='slot-conflict-note'>
+      Primary open PR (also applied on {conflict.duplicate_repos?.join(', ')})
+    </p>
+  );
+}
 
 function AdminResourceSubmissionRow({
   item,
@@ -240,7 +265,11 @@ function syncSlotsFeedback(res?: Record<string, unknown> | void) {
   const warnings = Array.isArray(res?.warnings)
     ? res.warnings.filter((w): w is string => typeof w === 'string')
     : [];
-  return warnings[0] || 'Slot status and PR templates synced with GitHub.';
+  if (warnings[0]) return warnings[0];
+  const closedCount = Array.isArray(res?.closed_duplicates) ? res.closed_duplicates.length : 0;
+  return closedCount > 0
+    ? `Slot status synced and ${closedCount} duplicate open slot PR(s) closed.`
+    : 'Slot status and PR templates synced with GitHub.';
 }
 function ProposalForm(
   { project, mentorPersonal = false, onDone, onCancel }: {
@@ -996,6 +1025,9 @@ function MentorOpenPrsPanel({
             {filteredPrs.map((pr) => {
               const key = `${pr.repo_owner}/${pr.repo_name}#${pr.pr_number}`;
               const bookKey = pr.slot_id ? `${pr.slot_id}:${pr.pr_number}` : key;
+              const conflict = pr.duplicate_slot_conflict;
+              const blockedDuplicate = conflict?.kind === 'already_booked' ||
+                conflict?.kind === 'duplicate_open';
               return (
                 <div className='slot-pr-item' key={key}>
                   <div>
@@ -1011,16 +1043,23 @@ function MentorOpenPrsPanel({
                         ? 'slot-allocation PR'
                         : 'Open PR'}
                     </p>
+                    <SlotConflictBadge conflict={conflict} />
                   </div>
                   {pr.repo_kind === 'open_slot' && pr.is_slot_allocation && pr.slot_id
                     ? (
                       <button
                         className='button primary small-button'
-                        disabled={slotBusyKey === bookKey}
+                        disabled={slotBusyKey === bookKey || blockedDuplicate}
                         onClick={() => void onBookSlotPr(pr.slot_id!, pr.pr_number, pr.user_login)}
                       >
                         <Check size={15} />
-                        {slotBusyKey === bookKey ? 'Booking…' : 'Accept, Merge & Book Slot'}
+                        {slotBusyKey === bookKey
+                          ? 'Booking…'
+                          : conflict?.kind === 'already_booked'
+                          ? 'Already booked slot'
+                          : conflict?.kind === 'duplicate_open'
+                          ? 'Duplicate slot PR'
+                          : 'Accept, Merge & Book Slot'}
                       </button>
                     )
                     : (
@@ -1326,6 +1365,7 @@ export function Dashboard() {
         user_login: pr.user_login,
         user_avatar: pr.user_avatar,
         is_slot_allocation: pr.is_slot_allocation,
+        duplicate_slot_conflict: pr.duplicate_slot_conflict ?? null,
       }))
     );
     const dashboardMentorOpenPrs = read.data.mentor_open_prs || [];
@@ -1872,21 +1912,38 @@ export function Dashboard() {
             <GitPullRequest size={20} />
           </div>
           <div className='activity-list'>
-            {openSlotPrs.map((pr) => (
-              <div className='activity-item' key={`slot-pr-${pr.slot_id}-${pr.pr_number}`}>
-                <Clock size={18} />
-                <div>
-                  {pr.html_url
-                    ? <External href={pr.html_url}>{pr.title}</External>
-                    : <strong>{pr.title}</strong>}
-                  <p>
-                    {pr.repo_name} · #{pr.pr_number} ·{' '}
-                    {pr.is_slot_allocation ? 'Slot allocation proposal' : 'Open PR'}
-                  </p>
-                </div>
-                <span className='status status-pending'>Awaiting mentor merge</span>
-              </div>
-            ))}
+            {(() => {
+              const domainSlotCounts = new Map<string, number>();
+              for (const pr of openSlotPrs) {
+                if (!pr.is_slot_allocation) continue;
+                domainSlotCounts.set(pr.domain_id, (domainSlotCounts.get(pr.domain_id) || 0) + 1);
+              }
+              return openSlotPrs.map((pr) => {
+                const duplicateInDomain = pr.is_slot_allocation &&
+                  (domainSlotCounts.get(pr.domain_id) || 0) > 1;
+                return (
+                  <div className='activity-item' key={`slot-pr-${pr.slot_id}-${pr.pr_number}`}>
+                    <Clock size={18} />
+                    <div>
+                      {pr.html_url
+                        ? <External href={pr.html_url}>{pr.title}</External>
+                        : <strong>{pr.title}</strong>}
+                      <p>
+                        {pr.repo_name} · #{pr.pr_number} ·{' '}
+                        {pr.is_slot_allocation ? 'Slot allocation proposal' : 'Open PR'}
+                      </p>
+                      {duplicateInDomain && (
+                        <p className='slot-conflict-flag'>
+                          Only one open slot-allocation PR per domain is allowed — close duplicates
+                          so your earliest application stays active.
+                        </p>
+                      )}
+                    </div>
+                    <span className='status status-pending'>Awaiting mentor merge</span>
+                  </div>
+                );
+              });
+            })()}
             {openContributions.map((pr) => (
               <div className='activity-item' key={`open-pr-${pr.project_id}-${pr.pr_number}`}>
                 <GitPullRequest size={18} />
@@ -2288,6 +2345,9 @@ export function Review() {
                   ? <p className='sync-note'>No open PRs on this slot repository yet.</p>
                   : (slot.open_prs || []).map((pr) => {
                     const key = `${slot.id}:${pr.number}`;
+                    const conflict = pr.duplicate_slot_conflict;
+                    const blockedDuplicate = conflict?.kind === 'already_booked' ||
+                      conflict?.kind === 'duplicate_open';
                     return (
                       <div className='slot-pr-item' key={key}>
                         <div>
@@ -2298,11 +2358,12 @@ export function Review() {
                             by @{pr.user_login} ·{' '}
                             {pr.is_slot_allocation ? 'slot-allocation PR' : 'regular PR'}
                           </p>
+                          <SlotConflictBadge conflict={conflict} />
                         </div>
                         {pr.is_slot_allocation && (
                           <button
                             className='button primary small-button'
-                            disabled={slotBusyKey === key}
+                            disabled={slotBusyKey === key || blockedDuplicate}
                             onClick={async () => {
                               setSlotBusyKey(key);
                               try {
@@ -2319,7 +2380,13 @@ export function Review() {
                             }}
                           >
                             <Check size={15} />
-                            {slotBusyKey === key ? 'Booking…' : 'Accept, Merge & Book Slot'}
+                            {slotBusyKey === key
+                              ? 'Booking…'
+                              : conflict?.kind === 'already_booked'
+                              ? 'Already booked slot'
+                              : conflict?.kind === 'duplicate_open'
+                              ? 'Duplicate slot PR'
+                              : 'Accept, Merge & Book Slot'}
                           </button>
                         )}
                       </div>

@@ -481,6 +481,18 @@ export function CampProvider({ children }: { children: ReactNode }) {
     const pr = (slot.open_prs || []).find((p) => p.number === pr_number);
     if (!pr) throw new Error('Pull request not found on this slot.');
     const winner = next.profiles.find((p) => p.username === pr.user_login);
+    const winnerGithubId = pr.user_id ?? winner?.github_id ?? null;
+    const existingDomainSlot = (next.slots || []).find((s) =>
+      s.domain_id === slot.domain_id &&
+      s.status === 'booked' &&
+      ((winnerGithubId && s.booked_by_github_id === winnerGithubId) ||
+        s.booked_by_login.toLowerCase() === pr.user_login.toLowerCase())
+    );
+    if (existingDomainSlot) {
+      throw new Error(
+        `@${pr.user_login} has already booked ${existingDomainSlot.repo_name} (PR #${existingDomainSlot.booked_pr_number}) in this domain.`,
+      );
+    }
     const projectId = crypto.randomUUID();
     next.projects.push({
       id: projectId,
@@ -511,12 +523,18 @@ export function CampProvider({ children }: { children: ReactNode }) {
     slot.status = 'booked';
     slot.booked_project_id = projectId;
     slot.booked_by_user_id = winner?.id ?? null;
-    slot.booked_by_github_id = winner?.github_id ?? 900999;
+    slot.booked_by_github_id = winnerGithubId ?? 900999;
     slot.booked_by_login = pr.user_login;
     slot.booked_pr_number = pr.number;
     slot.booked_at = new Date().toISOString();
     slot.maintainer_granted_at = new Date().toISOString();
     slot.open_prs = (slot.open_prs || []).filter((item) => !item.is_slot_allocation);
+    for (const other of next.slots || []) {
+      if (other.domain_id !== slot.domain_id || other.id === slot.id || other.status !== 'open') continue;
+      other.open_prs = (other.open_prs || []).filter((item) =>
+        !(item.is_slot_allocation && item.user_login.toLowerCase() === pr.user_login.toLowerCase())
+      );
+    }
     savePreview(next);
   };
   const syncSlots = async (domain_id?: DomainId) => {
