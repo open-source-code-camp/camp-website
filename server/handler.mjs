@@ -19,6 +19,7 @@ import {
   teamSlugForDomain,
   verifyWebhookSignature,
 } from './github-org.mjs';
+import { createAutoSyncScheduler, DEFAULT_SYNC_INTERVAL_MS } from './sync-runner.mjs';
 import { parseRepository } from './validation.mjs';
 import {
   createServiceClient,
@@ -198,7 +199,18 @@ export function createCampHandler({
   catalogTtlMs = 60_000,
   catalogStaleTtlMs = 300_000,
   authBootstrapTtlMs = 15_000,
+  autoSync = defaultEnv?.AUTO_SYNC === 'true',
+  syncIntervalMs = DEFAULT_SYNC_INTERVAL_MS,
+  syncSchedulerOptions = {},
 } = {}) {
+  const autoSyncScheduler = createAutoSyncScheduler({
+    config: parseSupabaseConfig(defaultEnv),
+    cache,
+    fetchImpl,
+    enabled: Boolean(autoSync),
+    intervalMs: syncIntervalMs,
+    ...syncSchedulerOptions,
+  });
   async function readUpstreamJson(response) {
     const text = await response.text();
     if (!text) return null;
@@ -1357,7 +1369,7 @@ export function createCampHandler({
     return { ok: true, recorded_contribution: row.pr_number, project_id: project.id };
   }
 
-  return async function handleRequest(request, runtimeEnv = defaultEnv, ctx = {}) {
+  async function handleRequest(request, runtimeEnv = defaultEnv, ctx = {}) {
     const config = parseSupabaseConfig({ ...defaultEnv, ...runtimeEnv });
     const url = new URL(request.url);
     const origin = request.headers.get('origin');
@@ -1395,6 +1407,8 @@ export function createCampHandler({
       return new Response(null, { status: 204, headers });
     }
 
+    autoSyncScheduler.onRequest(ctx?.waitUntil);
+
     const force = url.searchParams.get('fresh') === '1';
     const isSecureReq = url.protocol === 'https:' ||
       request.headers.get('x-forwarded-proto') === 'https';
@@ -1403,7 +1417,7 @@ export function createCampHandler({
 
     if (url.pathname === '/api/health' && request.method === 'GET') {
       return json(
-        { ok: true, stage: config.campStage, cache: cache.info() },
+        { ok: true, stage: config.campStage, cache: cache.info(), sync: autoSyncScheduler.status() },
         200,
         { 'Cache-Control': 'no-store' },
       );
@@ -1767,6 +1781,13 @@ export function createCampHandler({
         { 'Cache-Control': 'no-store' },
       );
     }
-  };
+  }
+
+  handleRequest.startAutoSync = () => autoSyncScheduler.start();
+  handleRequest.stopAutoSync = () => autoSyncScheduler.stop();
+  handleRequest.syncStatus = () => autoSyncScheduler.status();
+  handleRequest.checkAutoSync = (options) => autoSyncScheduler.checkAndSync(options);
+
+  return handleRequest;
 }
 

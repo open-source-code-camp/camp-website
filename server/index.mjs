@@ -42,7 +42,10 @@ const MIME_TYPES = {
   '.json': 'application/json; charset=utf-8',
 };
 
-const handleApi = createCampHandler({ env: process.env });
+const handleApi = createCampHandler({
+  env: process.env,
+  autoSync: process.env.AUTO_SYNC !== 'false',
+});
 
 function serveDistFile(pathname, method, res) {
   const cleanPath = pathname === '/' ? '/index.html' : pathname;
@@ -111,10 +114,12 @@ server.listen(port, host, () => {
   console.log(
     `Camp caching backend listening on http://${host}:${port} (env: url=${hasUrl}, anon=${hasAnon}, serviceRole=${hasService})`,
   );
+  handleApi.startAutoSync?.();
 });
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {
+    handleApi.stopAutoSync?.();
     server.close(() => process.exit(0));
   });
 }

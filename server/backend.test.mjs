@@ -4,6 +4,7 @@ import { createHmac } from 'node:crypto';
 import { createCache } from './cache.mjs';
 import { filterLeaderboardCatalog, filterProjectCatalog } from './filter.mjs';
 import { createCampHandler } from './handler.mjs';
+import { runCampSync } from './sync-runner.mjs';
 import {
   AUTO_LABEL_WORKFLOW_CONTENT,
   ensureDomainMentorTeam,
@@ -2078,5 +2079,156 @@ test('slot booking avoids commit-style titles/placeholders, enriches repo detail
   assert.equal(detailBody.commits.length, 1);
   assert.equal(detailBody.commits[0].short_sha, 'abcdef1');
   assert.equal(detailBody.commits[0].message, 'feat: implement vector index');
+});
+
+test('backend auto-sync updates immediately on wakeup after >=30 min sleep and schedules remaining time cleanly', async () => {
+  let clock = Date.parse('2026-12-14T10:45:00Z');
+  let dbLastRunAt = '2026-12-14T10:00:00Z';
+  let activeRunningRows = [];
+  let syncCount = 0;
+  let scheduled = [];
+  const nextTimerId = () => ({ id: scheduled.length + 1, unref() {} });
+
+  const handler = createCampHandler({
+    env: {
+      SUPABASE_URL: 'https://example.supabase.co',
+      SUPABASE_ANON_KEY: 'anon-key',
+      SUPABASE_SERVICE_ROLE_KEY: 'service-role-key',
+    },
+    autoSync: true,
+    syncIntervalMs: 30 * 60 * 1000,
+    syncSchedulerOptions: {
+      now: () => clock,
+      setTimeoutFn: (fn, delay) => {
+        const entry = { fn, delay };
+        scheduled.push(entry);
+        return nextTimerId();
+      },
+      clearTimeoutFn: () => {},
+      onSync: async () => {
+        syncCount++;
+        dbLastRunAt = new Date(clock).toISOString();
+        return { ok: true, checked: 3, failed: 0, runId: `run-${syncCount}` };
+      },
+    },
+    fetchImpl: async (input) => {
+      const url = String(input);
+      if (url.includes('/rest/v1/camp_sync_status')) {
+        return new Response(JSON.stringify([{ last_run_at: dbLastRunAt, last_complete_sync_at: dbLastRunAt }]), { status: 200 });
+      }
+      if (url.includes('/rest/v1/sync_runs?select=id,started_at&status=eq.running')) {
+        return new Response(JSON.stringify(activeRunningRows), { status: 200 });
+      }
+      return new Response('{}', { status: 500 });
+    },
+  });
+
+  // Backend wakes up after 45 min sleep -> health ping immediately triggers sync
+  const pending = [];
+  const res = await handler(
+    new Request('https://camp.example/api/health'),
+    undefined,
+    { waitUntil: (p) => pending.push(p) },
+  );
+  assert.equal(res.status, 200);
+  await Promise.all(pending);
+  assert.equal(syncCount, 1);
+  assert.equal(scheduled.at(-1).delay, 30 * 60 * 1000);
+
+  // Within cooldown / 10 minutes later: fresh sync does not re-run and schedules only remaining 20 min
+  clock += 10 * 60 * 1000;
+  const freshCheck = await handler.checkAutoSync({ forceCheck: true });
+  assert.equal(freshCheck.started, false);
+  assert.equal(freshCheck.reason, 'fresh');
+  assert.equal(freshCheck.nextInMs, 20 * 60 * 1000);
+  assert.equal(scheduled.at(-1).delay, 20 * 60 * 1000);
+  assert.equal(syncCount, 1);
+
+  // If another worker (e.g. GitHub Actions) is actively running, scheduler skips duplicate run
+  clock += 25 * 60 * 1000;
+  activeRunningRows = [{ id: 'external-run', started_at: new Date(clock - 60_000).toISOString() }];
+  const busyCheck = await handler.checkAutoSync({ forceCheck: true });
+  assert.equal(busyCheck.started, false);
+  assert.equal(busyCheck.reason, 'running_elsewhere');
+  assert.equal(syncCount, 1);
+
+  // Once external run finishes & >30m has elapsed, forced/scheduled check runs sync
+  activeRunningRows = [];
+  const dueCheck = await handler.checkAutoSync({ forceCheck: true });
+  assert.equal(dueCheck.started, true);
+  assert.equal(syncCount, 2);
+
+  handler.stopAutoSync();
+});
+
+test('runCampSync fetches GitHub metadata/PRs and calls save_repository_metadata and finish_sync_run', async () => {
+  const savedMetadata = [];
+  const finishedRuns = [];
+  const res = await runCampSync({
+    url: 'https://example.supabase.co',
+    serviceRoleKey: 'service-role-key',
+    githubOrgToken: 'org-token',
+    now: () => Date.parse('2026-12-14T18:00:00Z'),
+    fetchImpl: async (input, init = {}) => {
+      const url = String(input);
+      if (url.endsWith('/rest/v1/sync_runs') && init.method === 'POST') {
+        return new Response(JSON.stringify([{ id: 'run-uuid-1' }]), { status: 201 });
+      }
+      if (url.includes('/rest/v1/domain_slots')) {
+        return new Response('[]', { status: 200 });
+      }
+      if (url.includes('/rest/v1/camp_settings')) {
+        return new Response(JSON.stringify([{ starts_at: '2026-12-01T00:00:00Z', ends_at: '2027-01-16T23:59:59Z' }]), { status: 200 });
+      }
+      if (url.includes('/rest/v1/projects?select=*&status=eq.approved')) {
+        return new Response(JSON.stringify([{
+          id: 'proj-1',
+          github_repo_id: 9001,
+          github_owner_id: 10,
+          repo_owner: 'open-source-code-camp',
+          repo_name: 'ai-ml-slot-3',
+          slot_id: 'slot-3',
+          approved_at: '2026-12-14T16:38:58Z',
+          last_synced_at: null,
+        }]), { status: 200 });
+      }
+      if (url === 'https://api.github.com/repositories/9001') {
+        return new Response(JSON.stringify({
+          id: 9001,
+          name: 'ai-ml-slot-3',
+          html_url: 'https://github.com/open-source-code-camp/ai-ml-slot-3',
+          owner: { id: 10, login: 'open-source-code-camp', type: 'Organization' },
+          private: false,
+          stargazers_count: 5,
+          has_issues: true,
+        }), { status: 200 });
+      }
+      if (url.includes('/repos/open-source-code-camp/ai-ml-slot-3/issues')) {
+        return new Response(JSON.stringify([{ id: 11 }, { id: 12, pull_request: {} }]), { status: 200 });
+      }
+      if (url.includes('/repos/open-source-code-camp/ai-ml-slot-3/pulls')) {
+        return new Response('[]', { status: 200 });
+      }
+      if (url.endsWith('/rest/v1/rpc/save_repository_metadata')) {
+        savedMetadata.push(JSON.parse(String(init.body)));
+        return new Response('null', { status: 200 });
+      }
+      if (url.endsWith('/rest/v1/rpc/complete_repository_sync')) {
+        return new Response('true', { status: 200 });
+      }
+      if (url.endsWith('/rest/v1/rpc/finish_sync_run')) {
+        finishedRuns.push(JSON.parse(String(init.body)));
+        return new Response('true', { status: 200 });
+      }
+      return new Response('{}', { status: 500 });
+    },
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(res.checked, 1);
+  assert.equal(res.failed, 0);
+  assert.equal(savedMetadata[0].p_open_issues, 1);
+  assert.equal(savedMetadata[0].p_repository.stargazers_count, 5);
+  assert.equal(finishedRuns[0].p_checked, 1);
 });
 
