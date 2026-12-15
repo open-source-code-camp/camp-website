@@ -13,12 +13,16 @@ import {
   FolderGit2,
   GitPullRequest,
   LayoutDashboard,
+  Megaphone,
+  Pencil,
   Pickaxe,
+  Pin,
   Plus,
   RefreshCw,
   Save,
   Share2,
   ShieldCheck,
+  Trash2,
   Users,
   X,
 } from 'lucide-react';
@@ -46,11 +50,19 @@ import {
   MICROSOFT_LEARN_PLANS,
   resourceStatusLabel,
 } from '../lib/resources';
-import { badgesFor, formatDate, safeExternalUrl } from '../lib/rules';
+import {
+  ANNOUNCEMENT_CATEGORY_LABELS,
+  badgesFor,
+  formatDate,
+  safeExternalUrl,
+} from '../lib/rules';
 import { useCampRead } from '../lib/use-camp-read';
 import {
   type AddMentorProjectResult,
   type AdminResourceSubmission,
+  type Announcement,
+  type AnnouncementCategory,
+  type AnnouncementInput,
   type DashboardResult,
   type Domain,
   type DomainId,
@@ -2480,6 +2492,282 @@ function CapacityForm({ id, approved = 0 }: { id: DomainId; approved?: number })
     </form>
   );
 }
+function AdminAnnouncementsPanel({
+  announcements,
+  busy,
+  onSave,
+  onDelete,
+}: {
+  announcements: Announcement[];
+  busy: boolean;
+  onSave: (input: AnnouncementInput) => Promise<void>;
+  onDelete: (id: string) => Promise<void>;
+}) {
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [title, setTitle] = useState('');
+  const [body, setBody] = useState('');
+  const [category, setCategory] = useState<AnnouncementCategory>('update');
+  const [linkUrl, setLinkUrl] = useState('');
+  const [linkLabel, setLinkLabel] = useState('');
+  const [pinned, setPinned] = useState(false);
+  const [isActive, setIsActive] = useState(true);
+  const [formError, setFormError] = useState('');
+
+  const resetForm = () => {
+    setEditingId(null);
+    setTitle('');
+    setBody('');
+    setCategory('update');
+    setLinkUrl('');
+    setLinkLabel('');
+    setPinned(false);
+    setIsActive(true);
+    setFormError('');
+  };
+
+  const startEdit = (item: Announcement) => {
+    setEditingId(item.id);
+    setTitle(item.title);
+    setBody(item.body);
+    setCategory(item.category);
+    setLinkUrl(item.link_url || '');
+    setLinkLabel(item.link_label || '');
+    setPinned(Boolean(item.pinned));
+    setIsActive(Boolean(item.is_active));
+    setFormError('');
+  };
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setFormError('');
+    try {
+      await onSave({
+        ...(editingId ? { id: editingId } : {}),
+        title,
+        body,
+        category,
+        link_url: linkUrl,
+        link_label: linkLabel,
+        pinned,
+        is_active: isActive,
+      });
+      resetForm();
+    } catch (caught) {
+      setFormError(caught instanceof Error ? caught.message : 'Could not save announcement.');
+    }
+  };
+
+  const toggleField = async (item: Announcement, patch: Partial<AnnouncementInput>) => {
+    setFormError('');
+    try {
+      await onSave({
+        id: item.id,
+        title: item.title,
+        body: item.body,
+        category: item.category,
+        link_url: item.link_url,
+        link_label: item.link_label,
+        pinned: item.pinned,
+        is_active: item.is_active,
+        ...patch,
+      });
+    } catch (caught) {
+      setFormError(caught instanceof Error ? caught.message : 'Could not update announcement.');
+    }
+  };
+
+  return (
+    <section className='panel' id='admin-announcements' style={{ marginTop: '1.5rem' }}>
+      <div className='panel-title'>
+        <h2>Program announcements</h2>
+        <Megaphone size={20} />
+      </div>
+      <p className='form-intro'>
+        Publish updates shown on the Spawn Point homepage throughout the camp (kickoffs, weekly
+        challenge prompts, and deadline reminders).
+      </p>
+      <div className='admin-announcements-layout'>
+        <form className='stack-form admin-announcement-form' onSubmit={(e) => void handleSubmit(e)}>
+          <div className='admin-announcement-row-fields'>
+            <label>
+              Announcement title
+              <input
+                required
+                minLength={3}
+                maxLength={140}
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder='Round 1 problem statement is live'
+              />
+            </label>
+            <label>
+              Category
+              <select
+                value={category}
+                onChange={(e) => setCategory(e.target.value as AnnouncementCategory)}
+              >
+                {(Object.keys(ANNOUNCEMENT_CATEGORY_LABELS) as AnnouncementCategory[]).map((key) => (
+                  <option key={key} value={key}>
+                    {ANNOUNCEMENT_CATEGORY_LABELS[key]}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <label>
+            Announcement message
+            <textarea
+              required
+              rows={3}
+              minLength={10}
+              maxLength={2000}
+              value={body}
+              onChange={(e) => setBody(e.target.value)}
+              placeholder='Share instructions, timelines, or action links for participants.'
+            />
+          </label>
+          <div className='admin-announcement-row-fields'>
+            <label>
+              Optional action link URL
+              <input
+                type='url'
+                maxLength={500}
+                value={linkUrl}
+                onChange={(e) => setLinkUrl(e.target.value)}
+                placeholder='https://...'
+              />
+            </label>
+            <label>
+              Optional link button label
+              <input
+                maxLength={60}
+                value={linkLabel}
+                onChange={(e) => setLinkLabel(e.target.value)}
+                placeholder='View details'
+              />
+            </label>
+          </div>
+          <div className='admin-announcement-checks'>
+            <label className='checkbox-label'>
+              <input
+                type='checkbox'
+                checked={pinned}
+                onChange={(e) => setPinned(e.target.checked)}
+              />
+              Pin announcement to top
+            </label>
+            <label className='checkbox-label'>
+              <input
+                type='checkbox'
+                checked={isActive}
+                onChange={(e) => setIsActive(e.target.checked)}
+              />
+              Show on Spawn point
+            </label>
+          </div>
+          <FormError message={formError} />
+          <div className='admin-announcement-submit'>
+            <button className='button primary' disabled={busy} type='submit'>
+              <Plus size={16} />
+              {busy
+                ? 'Saving…'
+                : editingId
+                ? 'Save announcement changes'
+                : 'Publish announcement'}
+            </button>
+            {editingId && (
+              <button type='button' className='button secondary' onClick={resetForm} disabled={busy}>
+                Cancel edit
+              </button>
+            )}
+          </div>
+        </form>
+        <div className='admin-announcement-list'>
+          {announcements.length > 0
+            ? announcements.map((item) => {
+              const safeHref = item.link_url && safeExternalUrl(item.link_url) ? item.link_url : '';
+              return (
+                <div
+                  key={item.id}
+                  className={`admin-announcement-item${item.is_active ? '' : ' is-hidden'}`}
+                >
+                  <div className='admin-announcement-meta'>
+                    <span className={`announcement-category cat-${item.category}`}>
+                      {ANNOUNCEMENT_CATEGORY_LABELS[item.category] || 'Update'}
+                    </span>
+                    {item.pinned && (
+                      <span className='announcement-pinned-pill'>
+                        <Pin size={12} /> Pinned
+                      </span>
+                    )}
+                    <span className={`status ${item.is_active ? 'status-approved' : 'status-pending'}`}>
+                      {item.is_active ? 'Visible' : 'Hidden'}
+                    </span>
+                    <small>
+                      {formatDate(item.created_at)}
+                      {item.author_username ? ` · @${item.author_username}` : ''}
+                    </small>
+                  </div>
+                  <strong>{item.title}</strong>
+                  <p>{item.body}</p>
+                  {safeHref && (
+                    <p className='fine-print'>
+                      Link: <External href={safeHref}>{item.link_label || safeHref}</External>
+                    </p>
+                  )}
+                  <div className='admin-announcement-actions'>
+                    <button
+                      type='button'
+                      className='button secondary small-button'
+                      disabled={busy}
+                      onClick={() => void toggleField(item, { pinned: !item.pinned })}
+                    >
+                      <Pin size={14} /> {item.pinned ? 'Unpin' : 'Pin'}
+                    </button>
+                    <button
+                      type='button'
+                      className='button secondary small-button'
+                      disabled={busy}
+                      onClick={() => void toggleField(item, { is_active: !item.is_active })}
+                    >
+                      {item.is_active ? 'Hide from home' : 'Show on home'}
+                    </button>
+                    <button
+                      type='button'
+                      className='button secondary small-button'
+                      disabled={busy}
+                      onClick={() => startEdit(item)}
+                    >
+                      <Pencil size={14} /> Edit
+                    </button>
+                    <button
+                      type='button'
+                      className='button secondary small-button danger-button'
+                      disabled={busy}
+                      aria-label={`Delete announcement ${item.title}`}
+                      onClick={() => {
+                        if (editingId === item.id) resetForm();
+                        void onDelete(item.id).catch((caught) =>
+                          setFormError(
+                            caught instanceof Error
+                              ? caught.message
+                              : 'Could not delete announcement.',
+                          )
+                        );
+                      }}
+                    >
+                      <Trash2 size={14} /> Delete
+                    </button>
+                  </div>
+                </div>
+              );
+            })
+            : <p className='fine-print'>No announcements created yet. Publish one using the form.</p>}
+        </div>
+      </div>
+    </section>
+  );
+}
 export function Admin() {
   const {
     user,
@@ -2491,6 +2779,8 @@ export function Admin() {
     syncMentorAccess,
     verifyResourceProgress,
     provisionSlots,
+    saveAnnouncement,
+    deleteAnnouncement,
     notify,
   } = useCamp();
   const [start, setStart] = useState(''),
@@ -2885,6 +3175,30 @@ export function Admin() {
             </p>
           )}
       </section>
+      <AdminAnnouncementsPanel
+        announcements={read.data.announcements || []}
+        busy={busy}
+        onSave={async (input) => {
+          setBusy(true);
+          try {
+            await saveAnnouncement(input);
+            read.reload();
+            notify(input.id ? 'Announcement updated.' : 'Announcement published to Spawn Point.');
+          } finally {
+            setBusy(false);
+          }
+        }}
+        onDelete={async (id) => {
+          setBusy(true);
+          try {
+            await deleteAnnouncement(id);
+            read.reload();
+            notify('Announcement deleted.');
+          } finally {
+            setBusy(false);
+          }
+        }}
+      />
       <section className='panel' style={{ marginTop: '1.5rem' }}>
         <div className='panel-title'>
           <h2>Microsoft Learn &amp; certificate verification</h2>

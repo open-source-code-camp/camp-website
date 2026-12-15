@@ -11,6 +11,7 @@ import type { Session } from '@supabase/supabase-js';
 import {
   type AddMentorProjectOptions,
   type AddMentorProjectResult,
+  type AnnouncementInput,
   type CampData,
   type CampSettings,
   type DomainId,
@@ -28,7 +29,7 @@ import { DEMO_KEY, domains, initialDemo, loadDemo } from '../lib/demo';
 import { fetchCampBootstrap, inspectGitHubRepo, invokeCampWrite } from '../lib/camp-api';
 import { invalidateCampCache } from '../lib/read-cache';
 import { configurationError, isLive, supabase } from '../lib/supabase';
-import { parseRepository, slotsUsed } from '../lib/rules';
+import { parseRepository, safeExternalUrl, slotsUsed } from '../lib/rules';
 import { validateResourceProofInput } from '../lib/resources';
 
 const previewUser: Profile = {
@@ -109,6 +110,8 @@ interface CampContextValue {
   ) => Promise<Record<string, unknown> | void>;
   syncMentorAccess: (userId?: string, domain?: DomainId) => Promise<void>;
   updateSettings: (settings: Partial<CampSettings>) => Promise<void>;
+  saveAnnouncement: (input: AnnouncementInput) => Promise<void>;
+  deleteAnnouncement: (id: string) => Promise<void>;
 }
 const Context = createContext<CampContextValue | null>(null);
 export function CampProvider({ children }: { children: ReactNode }) {
@@ -244,8 +247,9 @@ export function CampProvider({ children }: { children: ReactNode }) {
     return user;
   };
   const requireAdmin = () => {
-    requireUser();
+    const actor = requireUser();
     if (role !== 'admin') throw new Error('Only camp administrators can make this change.');
+    return actor;
   };
   const submit = async (input: ProposalInput) => {
     const actor = requireUser();
@@ -796,6 +800,82 @@ export function CampProvider({ children }: { children: ReactNode }) {
     next.settings = { ...next.settings, ...settings, id: true };
     savePreview(next);
   };
+  const saveAnnouncement = async (input: AnnouncementInput) => {
+    const actor = requireAdmin();
+    const cleanTitle = input.title.trim();
+    const cleanBody = input.body.trim();
+    const cleanUrl = (input.link_url || '').trim();
+    const cleanLabel = cleanUrl ? (input.link_label || '').trim().slice(0, 60) : '';
+    if (cleanTitle.length < 3 || cleanTitle.length > 140) {
+      throw new Error('Announcement title must contain 3–140 characters.');
+    }
+    if (cleanBody.length < 10 || cleanBody.length > 2000) {
+      throw new Error('Announcement message must contain 10–2000 characters.');
+    }
+    if (!['update', 'important', 'round', 'deadline'].includes(input.category)) {
+      throw new Error('Choose a valid announcement category.');
+    }
+    if (cleanUrl && !safeExternalUrl(cleanUrl)) {
+      throw new Error('Announcement URL must use HTTPS.');
+    }
+    if (isLive) {
+      await api('save_announcement', {
+        ...(input.id ? { id: input.id } : {}),
+        title: cleanTitle,
+        body: cleanBody,
+        category: input.category,
+        link_url: cleanUrl,
+        link_label: cleanLabel,
+        pinned: Boolean(input.pinned),
+        is_active: input.is_active !== false,
+      });
+      return;
+    }
+    const next = structuredClone(data);
+    next.announcements = next.announcements || [];
+    const nowIso = new Date().toISOString();
+    const existing = input.id ? next.announcements.find((a) => a.id === input.id) : undefined;
+    if (existing) {
+      existing.title = cleanTitle;
+      existing.body = cleanBody;
+      existing.category = input.category;
+      existing.link_url = cleanUrl;
+      existing.link_label = cleanLabel;
+      existing.pinned = Boolean(input.pinned);
+      existing.is_active = input.is_active !== false;
+      existing.updated_at = nowIso;
+    } else {
+      next.announcements.unshift({
+        id: crypto.randomUUID(),
+        title: cleanTitle,
+        body: cleanBody,
+        category: input.category,
+        link_url: cleanUrl,
+        link_label: cleanLabel,
+        pinned: Boolean(input.pinned),
+        is_active: input.is_active !== false,
+        author_username: actor.username,
+        created_at: nowIso,
+        updated_at: nowIso,
+      });
+    }
+    savePreview(next);
+  };
+  const deleteAnnouncement = async (id: string) => {
+    requireAdmin();
+    if (isLive) {
+      await api('delete_announcement', { id });
+      return;
+    }
+    const next = structuredClone(data);
+    const list = next.announcements || [];
+    const filtered = list.filter((a) => a.id !== id);
+    if (filtered.length === list.length) {
+      throw new Error('Announcement not found.');
+    }
+    next.announcements = filtered;
+    savePreview(next);
+  };
   const signIn = async () => {
     if (!supabase) return;
     const { error: authError } = await supabase.auth.signInWithOAuth({
@@ -911,6 +991,8 @@ export function CampProvider({ children }: { children: ReactNode }) {
         assignMentor,
         syncMentorAccess,
         updateSettings,
+        saveAnnouncement,
+        deleteAnnouncement,
       }}
     >
       {children}

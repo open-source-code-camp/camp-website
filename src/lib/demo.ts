@@ -238,6 +238,34 @@ export function initialDemo(): CampData {
         updated_at: date,
       },
     ],
+    announcements: [
+      {
+        id: 'demo-ann-1',
+        title: 'Phase 1 Slot Booking & Participant Handbook Live',
+        body: 'Explore open domain slots under Projects, submit your single slot-allocation PR per domain by Dec 19, and read the illustrated Participant Guide before opening your first PR.',
+        category: 'important',
+        link_url: '',
+        link_label: '',
+        pinned: true,
+        is_active: true,
+        author_username: 'camp-admin',
+        created_at: '2026-12-15T09:00:00Z',
+        updated_at: '2026-12-15T09:00:00Z',
+      },
+      {
+        id: 'demo-ann-2',
+        title: 'Weekly Challenge Round 1 Opens Dec 22',
+        body: 'Round 1 problem statements will drop on Dec 22. Complete the mandatory Basic Microsoft Learn Foundation Plan on Resources to qualify for your co-branded certificate.',
+        category: 'round',
+        link_url: 'https://unstop.com/o/2TWian8?lb=AfsHY9l&utm_medium=Share&utm_source=abviee29576&utm_campaign=Online_coding_challenge',
+        link_label: 'View event on Unstop',
+        pinned: false,
+        is_active: true,
+        author_username: 'camp-admin',
+        created_at: '2026-12-15T08:00:00Z',
+        updated_at: '2026-12-15T08:00:00Z',
+      },
+    ],
     settings: {
       id: true,
       name: 'Open Source Code Camp 2.0',
@@ -258,7 +286,7 @@ export function loadDemo(): CampData {
         ['projects', 'profiles', 'reviews', 'contributions', 'mentors', 'roles'].every((key) =>
           Array.isArray(value[key])
         ) && typeof value.settings?.registration_open === 'boolean'
-      ) return { resource_progress: [], ...value };
+      ) return { resource_progress: [], announcements: [], ...value };
     }
   } catch { /* A blocked or damaged store falls back to a fresh preview. */ }
   return initialDemo();

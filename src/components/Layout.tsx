@@ -189,6 +189,7 @@ export function Layout() {
             </p>
           </div>
           <div className='footer-links'>
+            <Link to='/#announcements'>Announcements</Link>
             <Link to='/projects'>Explore projects</Link>
             <Link to='/resources'>Learning resources</Link>
             <Link to='/#schedule'>Schedule &amp; timeline</Link>

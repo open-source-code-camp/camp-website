@@ -281,6 +281,30 @@ export interface MentorTokenRequiredRepo {
   repo_url: string;
   reason: string;
 }
+export type AnnouncementCategory = 'update' | 'important' | 'round' | 'deadline';
+export interface Announcement {
+  id: string;
+  title: string;
+  body: string;
+  category: AnnouncementCategory;
+  link_url: string;
+  link_label: string;
+  pinned: boolean;
+  is_active: boolean;
+  author_username?: string;
+  created_at: string;
+  updated_at: string;
+}
+export interface AnnouncementInput {
+  id?: string;
+  title: string;
+  body: string;
+  category: AnnouncementCategory;
+  link_url?: string;
+  link_label?: string;
+  pinned?: boolean;
+  is_active?: boolean;
+}
 export interface CampData {
   domains: Domain[];
   projects: Project[];
@@ -291,6 +315,7 @@ export interface CampData {
   roles: UserRole[];
   slots?: DomainSlot[];
   resource_progress?: ResourceProgress[];
+  announcements?: Announcement[];
   settings: CampSettings;
 }
 export interface ProposalInput {
@@ -357,6 +382,7 @@ export interface HomeSummary {
   mentors: Profile[];
   domain_mentors?: DomainMentorInfo[];
   slots?: DomainSlot[];
+  announcements?: Announcement[];
   stats: {
     approved_projects: number;
     mentor_projects?: number;
@@ -510,6 +536,7 @@ export interface AdminResult {
   domains: Domain[];
   mentors: MentorAssignment[];
   slots?: DomainSlot[];
+  announcements?: Announcement[];
   resource_submissions?: AdminResourceSubmission[];
   settings: CampSettings;
   sync_runs: SyncRun[];

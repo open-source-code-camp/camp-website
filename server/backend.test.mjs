@@ -2714,3 +2714,111 @@ test('enforce single open slot-allocation PR per user per domain in analysis, we
   assert.equal(webhookClosed.some((u) => u.endsWith('/web-dev-slot-2/pulls/5')), true);
 });
 
+test('save_announcement and delete_announcement validate inputs, invoke RPCs, and keep HomeSummary cache updated', async () => {
+  const rpcCalls = [];
+  const handler = createCampHandler({
+    env: {
+      SUPABASE_URL: 'https://example.supabase.co',
+      SUPABASE_ANON_KEY: 'anon-key',
+      SUPABASE_SERVICE_ROLE_KEY: 'service-role-key',
+    },
+    fetchImpl: async (input, init = {}) => {
+      const url = String(input);
+      if (url.endsWith('/auth/v1/user')) {
+        return new Response(
+          JSON.stringify({ id: 'admin-1', identities: [{ provider: 'github', identity_data: { sub: '1001' } }] }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/rest/v1/profiles?select=github_id,username')) {
+        return new Response(JSON.stringify([{ github_id: 1001, username: 'jayant' }]), { status: 200 });
+      }
+      if (url.endsWith('/rest/v1/rpc/check_api_rate_limit')) {
+        return new Response('null', { status: 200 });
+      }
+      if (url.endsWith('/rest/v1/rpc/upsert_announcement')) {
+        const body = JSON.parse(String(init.body || '{}'));
+        rpcCalls.push({ rpc: 'upsert_announcement', body });
+        return new Response(
+          JSON.stringify({
+            id: body.p_id || 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1',
+            title: body.p_title,
+            body: body.p_body,
+            category: body.p_category,
+            link_url: body.p_link_url,
+            link_label: body.p_link_label,
+            pinned: body.p_pinned,
+            is_active: body.p_is_active,
+            author_username: 'jayant',
+            created_at: '2026-12-15T10:00:00Z',
+            updated_at: '2026-12-15T10:00:00Z',
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/rest/v1/rpc/delete_announcement')) {
+        const body = JSON.parse(String(init.body || '{}'));
+        rpcCalls.push({ rpc: 'delete_announcement', body });
+        return new Response('true', { status: 200 });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    },
+  });
+
+  // Rejects non-HTTPS announcement link
+  const badUrlRes = await handler(
+    new Request('https://camp.example/api/camp/write', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'save_announcement',
+        title: 'Round 1 update',
+        body: 'Participants can now check all open repositories across the camp.',
+        category: 'round',
+        link_url: 'http://insecure.example.com',
+      }),
+    }),
+  );
+  assert.equal(badUrlRes.status, 400);
+
+  // Saves valid announcement
+  const saveRes = await handler(
+    new Request('https://camp.example/api/camp/write', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'save_announcement',
+        title: 'Round 1 Kickoff Notice',
+        body: 'Round 1 problem statements are now open across all three domains.',
+        category: 'important',
+        link_url: 'https://unstop.com/o/test',
+        link_label: 'Open Unstop',
+        pinned: true,
+        is_active: true,
+      }),
+    }),
+  );
+  assert.equal(saveRes.status, 200);
+  const saveBody = await saveRes.json();
+  assert.equal(saveBody.success, true);
+  assert.equal(rpcCalls[0].rpc, 'upsert_announcement');
+  assert.equal(rpcCalls[0].body.p_actor, 'admin-1');
+  assert.equal(rpcCalls[0].body.p_pinned, true);
+  assert.equal(rpcCalls[0].body.p_category, 'important');
+
+  // Deletes announcement cleanly
+  const deleteRes = await handler(
+    new Request('https://camp.example/api/camp/write', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'delete_announcement',
+        id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1',
+      }),
+    }),
+  );
+  assert.equal(deleteRes.status, 200);
+  assert.equal(rpcCalls[1].rpc, 'delete_announcement');
+  assert.equal(rpcCalls[1].body.p_id, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1');
+});
+

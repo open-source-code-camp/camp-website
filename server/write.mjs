@@ -83,6 +83,14 @@ function resourceStatus(value) {
   return String(value);
 }
 
+function announcementCategory(value) {
+  const category = String(value || 'update').trim().toLowerCase();
+  if (!['update', 'important', 'round', 'deadline'].includes(category)) {
+    throw new WriteHttpError(400, 'Choose a valid announcement category.');
+  }
+  return category;
+}
+
 async function readJsonSafe(response) {
   const raw = await response.text();
   if (!raw) return null;
@@ -1233,6 +1241,35 @@ export async function handleCampWrite({
         p_review_note: reviewNote,
       });
       return { success: true, progress };
+    }
+    case 'save_announcement': {
+      const id = body.id ? uuid(body.id) : null;
+      const title = text(body.title, 'Announcement title', 3, 140);
+      const message = text(body.body, 'Announcement message', 10, 2000);
+      const category = announcementCategory(body.category);
+      const linkUrl = optionalHttpsUrl(body.link_url ?? '', 'Announcement URL');
+      const linkLabel = linkUrl ? text(body.link_label ?? '', 'Link label', 0, 60) : '';
+      const pinned = body.pinned === true;
+      const isActive = body.is_active !== false;
+      const announcement = await service.rpc('upsert_announcement', {
+        p_actor: actor,
+        p_id: id,
+        p_title: title,
+        p_body: message,
+        p_category: category,
+        p_link_url: linkUrl,
+        p_link_label: linkLabel,
+        p_pinned: pinned,
+        p_is_active: isActive,
+      });
+      return { success: true, announcement };
+    }
+    case 'delete_announcement': {
+      await service.rpc('delete_announcement', {
+        p_actor: actor,
+        p_id: uuid(body.id),
+      });
+      return { success: true };
     }
     default:
       throw new WriteHttpError(400, 'Unknown camp operation.');

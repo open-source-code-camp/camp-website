@@ -10,6 +10,8 @@ import {
   FileBadge2,
   Github,
   Home as HomeIcon,
+  Megaphone,
+  Pin,
   ShieldCheck,
   Sparkles,
   Trophy,
@@ -20,6 +22,7 @@ import { Avatar, CampMark, External, Eyebrow, Loading, ProjectCard, ReadError } 
 import { PixelItem, type PixelItemName } from '../components/PixelItem';
 import { StarterInventory } from '../components/StarterInventory';
 import { MICROSOFT_LEARN_PLANS } from '../lib/resources';
+import { ANNOUNCEMENT_CATEGORY_LABELS, formatDate, safeExternalUrl } from '../lib/rules';
 import { useCampRead } from '../lib/use-camp-read';
 import type { DomainId } from '../types';
 import osccLogo from '../Images/OSCClogo.png';
@@ -170,6 +173,7 @@ export function Home() {
   const data = { ...common, domains: home.data?.domains || common.domains };
   const capacity = data.domains.reduce((sum, domain) => sum + domain.capacity, 0);
   const mentors = home.data?.mentors || [];
+  const announcements = home.data?.announcements || [];
   const board = featured.data?.items || [];
   const itemForDomain = (id: DomainId): PixelItemName =>
     id === 'web-dev' ? 'table' : id === 'cp-dsa' ? 'sword' : 'potion';
@@ -308,6 +312,70 @@ export function Home() {
             <ChevronDown size={18} />
           </a>
         </div>
+      </section>
+
+      <section className='section container announcements-section' id='announcements'>
+        <div className='section-heading'>
+          <div>
+            <Eyebrow>Live camp bulletin</Eyebrow>
+            <h2>Program announcements.</h2>
+            <p className='section-heading-note'>
+              Official kickoff updates, weekly challenge releases, and deadline reminders from the organizing team.
+            </p>
+          </div>
+          <span className='announcement-count-pill'>
+            <Megaphone size={14} />{' '}
+            {announcements.length === 1 ? '1 active notice' : `${announcements.length} active notices`}
+          </span>
+        </div>
+        {announcements.length > 0
+          ? (
+            <div className='announcements-grid'>
+              {announcements.map((item) => {
+                const safeHref = item.link_url && safeExternalUrl(item.link_url) ? item.link_url : '';
+                return (
+                  <div
+                    className={`panel announcement-card${item.pinned ? ' announcement-card-pinned' : ''}`}
+                    key={item.id}
+                  >
+                    <div className='announcement-card-top'>
+                      <div className='announcement-badges'>
+                        <span className={`announcement-category cat-${item.category}`}>
+                          {ANNOUNCEMENT_CATEGORY_LABELS[item.category] || 'Update'}
+                        </span>
+                        {item.pinned && (
+                          <span className='announcement-pinned-pill'>
+                            <Pin size={12} /> Pinned
+                          </span>
+                        )}
+                      </div>
+                      <span className='announcement-date'>{formatDate(item.created_at)}</span>
+                    </div>
+                    <h3>{item.title}</h3>
+                    <p>{item.body}</p>
+                    {safeHref && (
+                      <div className='announcement-card-actions'>
+                        <External href={safeHref} className='button secondary small-button'>
+                          <ExternalLink size={14} /> {item.link_label || 'Open announcement link'}
+                        </External>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )
+          : (
+            <div className='panel announcement-empty'>
+              <Megaphone size={20} />
+              <div>
+                <strong>No announcements posted yet.</strong>
+                <p>
+                  Round kickoffs, rule reminders, and important camp notices shared by organizers will appear here.
+                </p>
+              </div>
+            </div>
+          )}
       </section>
 
       <section className='section container' id='biomes'>

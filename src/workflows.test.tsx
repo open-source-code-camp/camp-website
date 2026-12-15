@@ -599,4 +599,89 @@ describe('camp preview workflows', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(screen.getByRole('heading', { name: /How Open Source Code Camp 2\.0 works/ })).toBeTruthy();
   });
+  it('displays program announcements on Spawn point and lets admins publish, edit, hide, and delete them', async () => {
+    // Seed guide as seen so Spawn point interactions are uncluttered
+    localStorage.setItem('oscc-guide-first-visit-seen', '1');
+    render(<App />);
+
+    const homeAnnouncements = document.querySelector('#announcements') as HTMLElement;
+    expect(homeAnnouncements).toBeTruthy();
+    expect(within(homeAnnouncements).getByRole('heading', { name: 'Program announcements.' })).toBeTruthy();
+    expect(
+      within(homeAnnouncements).getByRole('heading', {
+        name: 'Phase 1 Slot Booking & Participant Handbook Live',
+      }),
+    ).toBeTruthy();
+
+    // Admin navigates to /admin to manage announcements
+    fireEvent.click(screen.getByRole('link', { name: 'Enter the camp' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Explore preview workspace' }));
+    fireEvent.change(screen.getByRole('combobox', { name: 'View as' }), {
+      target: { value: 'admin' },
+    });
+    fireEvent.click(screen.getByRole('link', { name: 'Camp settings' }));
+
+    const adminSection = document.querySelector('#admin-announcements') as HTMLElement;
+    expect(within(adminSection).getByRole('heading', { name: 'Program announcements' })).toBeTruthy();
+
+    // Publish a new pinned announcement
+    fireEvent.change(within(adminSection).getByLabelText('Announcement title'), {
+      target: { value: 'Round 2 Problem Statement Live' },
+    });
+    fireEvent.change(within(adminSection).getByLabelText('Category'), {
+      target: { value: 'deadline' },
+    });
+    fireEvent.change(within(adminSection).getByLabelText('Announcement message'), {
+      target: { value: 'Submit all Round 2 pull requests across approved repositories before Jan 5.' },
+    });
+    fireEvent.change(within(adminSection).getByLabelText('Optional action link URL'), {
+      target: { value: 'https://example.com/round-2' },
+    });
+    fireEvent.change(within(adminSection).getByLabelText('Optional link button label'), {
+      target: { value: 'Read Round 2 prompt' },
+    });
+    fireEvent.click(within(adminSection).getByLabelText('Pin announcement to top'));
+    fireEvent.click(within(adminSection).getByRole('button', { name: 'Publish announcement' }));
+
+    await waitFor(() =>
+      expect(screen.getByRole('status').textContent).toContain('Announcement published to Spawn Point')
+    );
+    expect(within(adminSection).getByText('Round 2 Problem Statement Live')).toBeTruthy();
+
+    // Hide the Round 1 default announcement and verify it stays off Spawn point while Round 2 appears
+    const hideButtons = within(adminSection).getAllByRole('button', { name: 'Hide from home' });
+    fireEvent.click(hideButtons[hideButtons.length - 1]);
+    await waitFor(() =>
+      expect(within(adminSection).getByText('Hidden')).toBeTruthy()
+    );
+
+    const nav = screen.getByRole('navigation', { name: 'Main navigation' });
+    fireEvent.click(within(nav).getByRole('link', { name: 'Spawn point' }));
+    const updatedHomeAnnouncements = document.querySelector('#announcements') as HTMLElement;
+    expect(
+      within(updatedHomeAnnouncements).getByRole('heading', { name: 'Round 2 Problem Statement Live' }),
+    ).toBeTruthy();
+    expect(
+      within(updatedHomeAnnouncements).getByRole('link', { name: 'Read Round 2 prompt' }).getAttribute('href'),
+    ).toBe('https://example.com/round-2');
+    expect(
+      within(updatedHomeAnnouncements).queryByRole('heading', {
+        name: 'Weekly Challenge Round 1 Opens Dec 22',
+      }),
+    ).toBeNull();
+
+    // Return to Admin and delete the added announcement
+    fireEvent.click(within(nav).getByRole('link', { name: 'My camp' }));
+    fireEvent.click(screen.getByRole('link', { name: 'Camp settings' }));
+    const adminSectionAgain = document.querySelector('#admin-announcements') as HTMLElement;
+    fireEvent.click(
+      within(adminSectionAgain).getByRole('button', {
+        name: 'Delete announcement Round 2 Problem Statement Live',
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole('status').textContent).toContain('Announcement deleted.')
+    );
+    expect(within(adminSectionAgain).queryByText('Round 2 Problem Statement Live')).toBeNull();
+  });
 });

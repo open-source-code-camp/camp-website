@@ -85,13 +85,21 @@ export function previewRead<N extends keyof ReadResults>(
       { github_id: id, username, merged_prs: 0, projects_count: 0, quality_score: 0, scored_prs: 0, avg_quality: null };
   let result: unknown;
   switch (name) {
-    case 'get_home_summary':
+    case 'get_home_summary': {
+      const announcements = [...(data.announcements || [])]
+        .filter((a) => a.is_active)
+        .sort((a, b) =>
+          Number(b.pinned) - Number(a.pinned) ||
+          b.created_at.localeCompare(a.created_at) ||
+          a.id.localeCompare(b.id)
+        );
       result = {
         domains,
         settings: data.settings,
         mentors: data.profiles.filter((p) => data.mentors.some((m) => m.user_id === p.id)),
         domain_mentors,
         slots,
+        announcements,
         stats: {
           approved_projects: approved.length,
           mentor_projects: approved.filter((p) => p.source_type === 'mentor_personal').length,
@@ -104,6 +112,7 @@ export function previewRead<N extends keyof ReadResults>(
         sync: emptySync,
       };
       break;
+    }
     case 'list_projects': {
       const search = String(args.p_search || '').toLowerCase();
       result = {
@@ -545,6 +554,11 @@ export function previewRead<N extends keyof ReadResults>(
           transcript_summary: null,
         };
       });
+      const announcements = [...(data.announcements || [])].sort((a, b) =>
+        Number(b.pinned) - Number(a.pinned) ||
+        b.created_at.localeCompare(a.created_at) ||
+        a.id.localeCompare(b.id)
+      );
       result = {
         projects: projects.filter((p) => p.status === 'approved'),
         profiles: profiles.slice(0, 25),
@@ -552,6 +566,7 @@ export function previewRead<N extends keyof ReadResults>(
         domains,
         mentors: data.mentors,
         slots,
+        announcements,
         resource_submissions,
         settings: data.settings,
         sync_runs: [],

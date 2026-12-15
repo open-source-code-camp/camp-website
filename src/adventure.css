@@ -2435,3 +2435,201 @@ textarea:focus-visible {
     grid-template-columns: 1fr;
   }
 }
+.announcements-section {
+  padding-bottom: 18px;
+}
+.announcement-count-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid #486958;
+  background: rgba(25, 42, 37, .85);
+  color: #dbe8d5;
+  font-size: .78rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.announcements-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
+  gap: 18px;
+}
+.announcement-card {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 20px 22px;
+}
+.announcement-card-pinned {
+  border-color: rgba(212, 160, 74, .65);
+  box-shadow: 0 0 0 1px rgba(212, 160, 74, .2);
+}
+.announcement-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.announcement-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.announcement-category {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 4px;
+  font-size: .7rem;
+  font-weight: 700;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+  border: 1px solid #4c735f;
+  background: #233c32;
+  color: #cfe6cb;
+}
+.announcement-category.cat-important {
+  background: #3d2c1b;
+  border-color: #a97a3e;
+  color: #f7da9f;
+}
+.announcement-category.cat-round {
+  background: #2d2542;
+  border-color: #7c62b3;
+  color: #e1cffb;
+}
+.announcement-category.cat-deadline {
+  background: #3f2222;
+  border-color: #a85656;
+  color: #f7c3c3;
+}
+.announcement-pinned-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 4px;
+  background: rgba(212, 160, 74, .16);
+  border: 1px solid rgba(212, 160, 74, .5);
+  color: #f4d692;
+  font-size: .7rem;
+  font-weight: 600;
+}
+.announcement-date {
+  font-size: .76rem;
+  color: var(--muted);
+}
+.announcement-card h3 {
+  margin: 0;
+  font-size: 1.05rem;
+  color: #f0f5ed;
+}
+.announcement-card p {
+  margin: 0;
+  font-size: .87rem;
+  line-height: 1.62;
+  color: #c8d6c4;
+}
+.announcement-card-actions {
+  margin-top: auto;
+  padding-top: 4px;
+}
+.announcement-empty {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 18px 20px;
+  color: var(--muted);
+}
+.announcement-empty strong {
+  display: block;
+  color: #e4ede0;
+  font-size: .92rem;
+  margin-bottom: 3px;
+}
+.announcement-empty p {
+  margin: 0;
+  font-size: .84rem;
+}
+.admin-announcements-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  gap: 22px;
+  align-items: start;
+}
+.admin-announcement-row-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.admin-announcement-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 18px;
+}
+.admin-announcement-submit {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.admin-announcement-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.admin-announcement-item {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: rgba(15, 27, 24, .85);
+}
+.admin-announcement-item.is-hidden {
+  opacity: .72;
+}
+.admin-announcement-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.admin-announcement-meta small {
+  color: var(--muted);
+  font-size: .76rem;
+}
+.admin-announcement-item strong {
+  font-size: .96rem;
+  color: #f0f5ed;
+}
+.admin-announcement-item p {
+  margin: 0;
+  font-size: .84rem;
+  line-height: 1.55;
+  color: #c7d4c3;
+}
+.admin-announcement-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 4px;
+}
+.button.danger-button {
+  border-color: #844545;
+  color: #f3baba;
+}
+.button.danger-button:hover {
+  border-color: #c26565;
+  background: rgba(168, 86, 86, .18);
+}
+@media (max-width: 960px) {
+  .admin-announcements-layout,
+  .admin-announcement-row-fields {
+    grid-template-columns: 1fr;
+  }
+}

@@ -1,4 +1,11 @@
-import type { Contribution, ContributionSummary, Project } from '../types.ts';
+import type { AnnouncementCategory, Contribution, ContributionSummary, Project } from '../types.ts';
+
+export const ANNOUNCEMENT_CATEGORY_LABELS: Record<AnnouncementCategory, string> = {
+  update: 'Update',
+  important: 'Important',
+  round: 'Round',
+  deadline: 'Deadline',
+};
 
 import { formatRepoSlugTitle, isGenericCommitTitle } from '../../server/auto-label.mjs';
 export { parseRepository, safeExternalUrl } from '../../server/validation.mjs';
