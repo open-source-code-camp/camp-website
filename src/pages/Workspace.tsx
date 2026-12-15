@@ -40,11 +40,17 @@ import {
   Status,
 } from '../components/UI';
 import { CampApiError } from '../lib/camp-api';
-import { MICROSOFT_LEARN_PLANS, resourceStatusLabel } from '../lib/resources';
+import {
+  drivePreviewImageUrl,
+  extractGoogleDriveFileId,
+  MICROSOFT_LEARN_PLANS,
+  resourceStatusLabel,
+} from '../lib/resources';
 import { badgesFor, formatDate, safeExternalUrl } from '../lib/rules';
 import { useCampRead } from '../lib/use-camp-read';
 import {
   type AddMentorProjectResult,
+  type AdminResourceSubmission,
   type DashboardResult,
   type Domain,
   type DomainId,
@@ -61,6 +67,151 @@ import {
   type Role,
   teamSlugForDomain,
 } from '../types';
+
+function AdminResourceSubmissionRow({
+  item,
+  selfId,
+  busy,
+  onReview,
+}: {
+  item: AdminResourceSubmission;
+  selfId: string;
+  busy: boolean;
+  onReview: (verified: boolean, note: string) => Promise<void>;
+}) {
+  const [note, setNote] = useState(item.review_note || '');
+  const [previewFailed, setPreviewFailed] = useState(false);
+
+  useEffect(() => {
+    setNote(item.review_note || '');
+  }, [item.review_note, item.user_id, item.plan_id]);
+
+  useEffect(() => {
+    setPreviewFailed(false);
+  }, [item.transcript_url]);
+
+  const planTitle = MICROSOFT_LEARN_PLANS.find((p) => p.id === item.plan_id)?.title || item.plan_id;
+  const badge = resourceStatusLabel(item);
+  const isSelf = item.user_id === selfId;
+  const proofKind = item.proof_kind ||
+    (item.transcript_url?.startsWith('https://drive.google.com/')
+      ? 'drive'
+      : item.transcript_url?.startsWith('https://learn.microsoft.com/')
+      ? 'transcript'
+      : 'none');
+  const driveId = item.drive_file_id || extractGoogleDriveFileId(item.transcript_url);
+  const previewUrl = item.drive_preview_url || drivePreviewImageUrl(driveId);
+
+  return (
+    <div className='resource-submission-card'>
+      <div className='resource-submission-head'>
+        <div>
+          <strong>
+            @{item.username} · {planTitle}
+          </strong>
+          <p className='sync-note' style={{ marginTop: '0.2rem' }}>
+            {proofKind === 'drive' && item.transcript_url
+              ? (
+                <>
+                  Google Drive screenshot ·{' '}
+                  <External href={item.transcript_url}>Open Drive screenshot</External>
+                </>
+              )
+              : proofKind === 'transcript' && item.transcript_url
+              ? (
+                <>
+                  Microsoft Learn transcript ·{' '}
+                  <External href={item.transcript_url}>Open Microsoft Learn transcript</External>
+                </>
+              )
+              : 'No proof URL submitted yet.'}
+          </p>
+        </div>
+        <Status value={badge.tone} text={badge.label} />
+      </div>
+
+      {proofKind === 'drive' && previewUrl && !previewFailed && (
+        <a
+          href={item.transcript_url}
+          target='_blank'
+          rel='noreferrer'
+          className='resource-proof-preview'
+        >
+          <img
+            className='resource-drive-preview'
+            src={previewUrl}
+            alt={`Google Drive screenshot proof from @${item.username}`}
+            loading='lazy'
+            onError={() => setPreviewFailed(true)}
+          />
+        </a>
+      )}
+      {proofKind === 'drive' && previewFailed && (
+        <p className='sync-note'>
+          Image preview unavailable — check Drive sharing settings or open the link directly.
+        </p>
+      )}
+      {item.duplicate_with && item.duplicate_with.length > 0 && (
+        <p className='resource-duplicate-flag'>
+          Duplicate Drive file also submitted by:{' '}
+          {item.duplicate_with.map((u) => `@${u}`).join(', ')}
+        </p>
+      )}
+      {proofKind === 'transcript' && item.transcript_summary?.found && (
+        <p className='resource-proof-meta'>
+          Learn profile: {item.transcript_summary.user_name || 'Shared user'} ·{' '}
+          {item.transcript_summary.total_modules ?? 0} modules ·{' '}
+          {item.transcript_summary.total_paths ?? 0} learning paths
+          {item.transcript_summary.sample_modules?.length
+            ? ` (${item.transcript_summary.sample_modules.slice(0, 3).join(', ')})`
+            : ''}
+        </p>
+      )}
+      {proofKind === 'transcript' && item.transcript_summary && !item.transcript_summary.found && (
+        <p className='resource-hint resource-hint-warn'>{item.transcript_summary.error}</p>
+      )}
+      {item.review_note && (
+        <p className='resource-review-note'>
+          <strong>Current note:</strong> {item.review_note}
+        </p>
+      )}
+
+      <div className='resource-submission-actions'>
+        <input
+          type='text'
+          aria-label={`Review note for ${item.username} ${item.plan_id}`}
+          placeholder='Optional verification note or reason to re-upload...'
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+          disabled={busy || isSelf}
+        />
+        <button
+          type='button'
+          className={item.verified ? 'button secondary small-button' : 'button primary small-button'}
+          disabled={busy || isSelf}
+          onClick={() => void onReview(!item.verified, note)}
+        >
+          {item.verified ? 'Verified' : 'Verify for certificate'}
+        </button>
+        {!item.verified && (
+          <button
+            type='button'
+            className='button secondary small-button'
+            disabled={busy || isSelf}
+            onClick={() =>
+              void onReview(
+                false,
+                note.trim() ||
+                  'Please re-upload a Google Drive screenshot showing your profile email + plan completion badge, or a public Microsoft Learn transcript URL.',
+              )}
+          >
+            Request fix
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
 
 function WorkspaceNav() {
   const { role } = useCamp();
@@ -1847,7 +1998,24 @@ export function Dashboard() {
                   </div>
                   <p>
                     <External href={plan.url}>Open plan on Microsoft Learn</External>
+                    {entry?.transcript_url?.startsWith('https://drive.google.com/') && (
+                      <>
+                        {' · '}
+                        <External href={entry.transcript_url}>Your Drive screenshot proof</External>
+                      </>
+                    )}
+                    {entry?.transcript_url?.startsWith('https://learn.microsoft.com/') && (
+                      <>
+                        {' · '}
+                        <External href={entry.transcript_url}>Your shared transcript</External>
+                      </>
+                    )}
                   </p>
+                  {entry?.review_note && !entry.verified && (
+                    <p className='resource-review-note' role='alert'>
+                      <strong>Organizer note:</strong> {entry.review_note}
+                    </p>
+                  )}
                 </div>
               </div>
             );
@@ -2656,62 +2824,42 @@ export function Admin() {
           <Award size={20} />
         </div>
         <p className='form-intro'>
-          Verify participants who submitted their Microsoft Learn transcript links (especially the
-          mandatory Basic Foundation Plan for certificates).
+          Review participants’ Google Drive screenshots (profile popup email + completion badge)
+          or Microsoft Learn transcripts before verifying certificate eligibility.
         </p>
         {(read.data.resource_submissions || []).length > 0
           ? (
             <div className='activity-list'>
-              {(read.data.resource_submissions || []).map((item) => {
-                const planTitle =
-                  MICROSOFT_LEARN_PLANS.find((p) => p.id === item.plan_id)?.title || item.plan_id;
-                const badge = resourceStatusLabel(item);
-                return (
-                  <div className='slot-pr-item' key={`${item.user_id}-${item.plan_id}`}>
-                    <div>
-                      <strong>
-                        @{item.username} · {planTitle}
-                      </strong>
-                      <p>
-                        Status: {badge.label}
-                        {item.transcript_url && (
-                          <>
-                            {' · '}
-                            <External href={item.transcript_url}>Microsoft Learn transcript</External>
-                          </>
-                        )}
-                      </p>
-                    </div>
-                    <button
-                      type='button'
-                      className={item.verified
-                        ? 'button secondary small-button'
-                        : 'button primary small-button'}
-                      disabled={busy || item.user_id === user.id}
-                      onClick={async () => {
-                        setBusy(true);
-                        try {
-                          await verifyResourceProgress(item.user_id, item.plan_id, !item.verified);
-                          notify(
-                            !item.verified
-                              ? `Verified ${planTitle} for @${item.username}.`
-                              : `Verification removed for @${item.username}.`,
-                          );
-                          read.reload();
-                        } catch (caught) {
-                          notify(
-                            caught instanceof Error ? caught.message : 'Verification failed.',
-                          );
-                        } finally {
-                          setBusy(false);
-                        }
-                      }}
-                    >
-                      {item.verified ? 'Verified' : 'Verify for certificate'}
-                    </button>
-                  </div>
-                );
-              })}
+              {(read.data.resource_submissions || []).map((item) => (
+                <AdminResourceSubmissionRow
+                  key={`${item.user_id}-${item.plan_id}`}
+                  item={item}
+                  selfId={user.id}
+                  busy={busy}
+                  onReview={async (verified, note) => {
+                    setBusy(true);
+                    const planTitle =
+                      MICROSOFT_LEARN_PLANS.find((p) => p.id === item.plan_id)?.title || item.plan_id;
+                    try {
+                      await verifyResourceProgress(item.user_id, item.plan_id, verified, note);
+                      notify(
+                        verified
+                          ? `Verified ${planTitle} for @${item.username}.`
+                          : note
+                          ? `Requested proof update from @${item.username}.`
+                          : `Verification removed for @${item.username}.`,
+                      );
+                      read.reload();
+                    } catch (caught) {
+                      notify(
+                        caught instanceof Error ? caught.message : 'Verification failed.',
+                      );
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                />
+              ))}
             </div>
           )
           : <p>No participants have submitted Microsoft Learn progress yet.</p>}

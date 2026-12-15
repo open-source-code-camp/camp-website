@@ -19,6 +19,7 @@ import {
   teamSlugForDomain,
   verifyWebhookSignature,
 } from './github-org.mjs';
+import { parseResourceProofUrl } from './resource-proof.mjs';
 import { createAutoSyncScheduler, DEFAULT_SYNC_INTERVAL_MS } from './sync-runner.mjs';
 import { parseRepository } from './validation.mjs';
 import {
@@ -1019,6 +1020,127 @@ export function createCampHandler({
     };
   }
 
+  async function loadTranscriptSummary(shareId, force, signal) {
+    if (!shareId || typeof fetchImpl !== 'function') return null;
+    const result = await cache.getOrLoad(
+      `ms-learn-transcript:${shareId}`,
+      async () => {
+        const controller = new AbortController();
+        const onAbort = () => controller.abort();
+        signal?.addEventListener('abort', onAbort, { once: true });
+        const timer = setTimeout(() => controller.abort(), 3000);
+        try {
+          const response = await fetchImpl(
+            `https://learn.microsoft.com/api/profiles/transcript/share/${encodeURIComponent(shareId)}`,
+            {
+              method: 'GET',
+              headers: { Accept: 'application/json' },
+              signal: controller.signal,
+            },
+          );
+          if (!response?.ok) {
+            return response?.status === 404
+              ? { found: false, error: 'Transcript share link returned 404 (not found or private).' }
+              : null;
+          }
+          const data = await response.json().catch(() => null);
+          if (!data || typeof data !== 'object') return null;
+          const modules = Array.isArray(data.modulesCompleted) ? data.modulesCompleted : [];
+          return {
+            found: true,
+            user_name: String(data.userName || ''),
+            total_modules: Number(data.totalModulesCompleted ?? modules.length) || 0,
+            total_paths: Number(data.totalLearningPathsCompleted || 0),
+            total_minutes: Number(data.totalTrainingMinutes || 0),
+            sample_modules: modules
+              .slice(0, 6)
+              .map((m) => String(m?.title || '').trim())
+              .filter(Boolean),
+          };
+        } catch {
+          return null;
+        } finally {
+          clearTimeout(timer);
+          signal?.removeEventListener('abort', onAbort);
+        }
+      },
+      { ttlMs: 10 * 60_000, staleTtlMs: 30 * 60_000, tags: ['admin-resources'], force },
+    ).catch(() => ({ value: null }));
+    return result?.value || null;
+  }
+
+  async function enrichAdminResourceSubmissions(submissions, force, signal) {
+    const rows = Array.isArray(submissions) ? submissions : [];
+    const parsedRows = rows.map((row) => ({
+      row,
+      parsed: parseResourceProofUrl(row?.transcript_url || ''),
+    }));
+
+    const driveUsersByFileId = new Map();
+    for (const { row, parsed } of parsedRows) {
+      if (!parsed.ok || parsed.kind !== 'drive' || !parsed.driveFileId) continue;
+      const list = driveUsersByFileId.get(parsed.driveFileId) || [];
+      const handle = String(row?.username || row?.display_name || row?.user_id || '').trim();
+      if (handle && !list.includes(handle)) list.push(handle);
+      driveUsersByFileId.set(parsed.driveFileId, list);
+    }
+
+    const shareIds = Array.from(
+      new Set(
+        parsedRows
+          .map(({ parsed }) => (parsed.ok && parsed.kind === 'transcript' ? parsed.learnShareId : ''))
+          .filter(Boolean),
+      ),
+    );
+    const summariesByShareId = new Map();
+    await Promise.all(
+      shareIds.map(async (shareId) => {
+        const summary = await loadTranscriptSummary(shareId, force, signal);
+        if (summary) summariesByShareId.set(shareId, summary);
+      }),
+    );
+
+    return parsedRows.map(({ row, parsed }) => {
+      if (!parsed.ok || parsed.kind === 'none') {
+        return {
+          ...row,
+          proof_kind: 'none',
+          drive_file_id: '',
+          drive_preview_url: '',
+          learn_share_id: '',
+          duplicate_with: [],
+          transcript_summary: null,
+        };
+      }
+      if (parsed.kind === 'drive') {
+        const currentHandle = String(row?.username || row?.display_name || row?.user_id || '').trim();
+        const others = (driveUsersByFileId.get(parsed.driveFileId) || []).filter(
+          (u) => u && u !== currentHandle,
+        );
+        return {
+          ...row,
+          proof_kind: 'drive',
+          drive_file_id: parsed.driveFileId,
+          drive_preview_url: parsed.previewImageUrl,
+          learn_share_id: '',
+          duplicate_with: others,
+          transcript_summary: null,
+        };
+      }
+      return {
+        ...row,
+        proof_kind: 'transcript',
+        drive_file_id: '',
+        drive_preview_url: '',
+        learn_share_id: parsed.learnShareId,
+        duplicate_with: [],
+        transcript_summary: parsed.learnShareId
+          ? (summariesByShareId.get(parsed.learnShareId) || null)
+          : null,
+      };
+    });
+  }
+
   async function syncUserGitHubProgress(config, dashboard, force, signal) {
     const githubId = Number(dashboard?.summary?.github_id);
     const username = String(dashboard?.summary?.username || '').trim();
@@ -1612,6 +1734,14 @@ export function createCampHandler({
             if (await syncPendingMentorInvites(config, candidates, force, request.signal)) {
               payload = await callRpc(config, name, args, bearer, request.signal);
             }
+            payload = {
+              ...payload,
+              resource_submissions: await enrichAdminResourceSubmissions(
+                payload?.resource_submissions,
+                force,
+                request.signal,
+              ),
+            };
           } else if (name === 'get_my_dashboard') {
             const username = String(payload?.summary?.username || '').trim();
             const pendingAssignments = (Array.isArray(payload?.mentor_assignments)

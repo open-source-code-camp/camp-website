@@ -1,4 +1,19 @@
 import type { DomainId, ResourcePlanId, ResourceProgress } from '../types';
+import {
+  drivePreviewImageUrl,
+  extractGoogleDriveFileId,
+  extractLearnTranscriptInfo,
+  parseResourceProofUrl,
+  validateResourceProofInput,
+} from '../../server/resource-proof.mjs';
+
+export {
+  drivePreviewImageUrl,
+  extractGoogleDriveFileId,
+  extractLearnTranscriptInfo,
+  parseResourceProofUrl,
+  validateResourceProofInput,
+};
 
 export interface ResourcePlan {
   id: ResourcePlanId;
@@ -57,12 +72,5 @@ export function resourceStatusLabel(entry?: ResourceProgress): {
 }
 
 export function isValidLearnUrl(value: string): boolean {
-  const trimmed = value.trim();
-  if (!trimmed) return true;
-  try {
-    const parsed = new URL(trimmed);
-    return parsed.protocol === 'https:' && parsed.hostname.toLowerCase() === 'learn.microsoft.com';
-  } catch {
-    return false;
-  }
+  return parseResourceProofUrl(value).ok;
 }

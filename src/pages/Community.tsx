@@ -361,9 +361,14 @@ export function Contributor() {
                     </strong>
                     <Status value={badge.tone} text={badge.label} />
                   </div>
-                  {entry?.transcript_url && !preview && (
+                  {entry?.transcript_url?.startsWith('https://learn.microsoft.com/') && !preview && (
                     <p>
                       <External href={entry.transcript_url}>Microsoft Learn transcript</External>
+                    </p>
+                  )}
+                  {entry?.has_proof && !entry?.transcript_url?.startsWith('https://learn.microsoft.com/') && (
+                    <p className='sync-note'>
+                      Screenshot proof submitted for organizer verification (kept private).
                     </p>
                   )}
                 </div>

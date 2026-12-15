@@ -29,7 +29,7 @@ import { fetchCampBootstrap, inspectGitHubRepo, invokeCampWrite } from '../lib/c
 import { invalidateCampCache } from '../lib/read-cache';
 import { configurationError, isLive, supabase } from '../lib/supabase';
 import { parseRepository, slotsUsed } from '../lib/rules';
-import { isValidLearnUrl } from '../lib/resources';
+import { validateResourceProofInput } from '../lib/resources';
 
 const previewUser: Profile = {
   id: 'demo-self',
@@ -98,6 +98,7 @@ interface CampContextValue {
     userId: string,
     planId: ResourcePlanId,
     verified?: boolean,
+    reviewNote?: string,
   ) => Promise<void>;
   updateProject: (id: string, description: string, deployment_url: string) => Promise<void>;
   setCapacity: (domain: DomainId, capacity: number) => Promise<void>;
@@ -604,10 +605,11 @@ export function CampProvider({ children }: { children: ReactNode }) {
     transcriptUrl = '',
   ) => {
     const actor = requireUser();
-    const cleanUrl = transcriptUrl.trim();
-    if (!isValidLearnUrl(cleanUrl)) {
-      throw new Error('Transcript link must start with https://learn.microsoft.com/.');
+    const parsed = validateResourceProofInput({ status, proofUrl: transcriptUrl });
+    if (!parsed.ok) {
+      throw new Error(parsed.error);
     }
+    const cleanUrl = parsed.url;
     if (isLive) {
       await api('save_resource_progress', {
         plan_id: planId,
@@ -627,8 +629,10 @@ export function CampProvider({ children }: { children: ReactNode }) {
         existing.transcript_url === cleanUrl;
       existing.status = status;
       existing.transcript_url = cleanUrl;
+      existing.has_proof = Boolean(cleanUrl);
       existing.verified = keepVerified;
       if (!keepVerified) existing.verified_at = null;
+      existing.review_note = '';
       existing.updated_at = nowIso;
     } else {
       next.resource_progress.push({
@@ -637,8 +641,10 @@ export function CampProvider({ children }: { children: ReactNode }) {
         plan_id: planId,
         status,
         transcript_url: cleanUrl,
+        has_proof: Boolean(cleanUrl),
         verified: false,
         verified_at: null,
+        review_note: '',
         updated_at: nowIso,
       });
     }
@@ -649,6 +655,7 @@ export function CampProvider({ children }: { children: ReactNode }) {
     userId: string,
     planId: ResourcePlanId,
     verified = true,
+    reviewNote = '',
   ) => {
     const actor = requireUser();
     if (role === 'participant') {
@@ -657,11 +664,13 @@ export function CampProvider({ children }: { children: ReactNode }) {
     if (actor.id === userId) {
       throw new Error('You cannot verify your own resource completion.');
     }
+    const cleanNote = reviewNote.trim().slice(0, 500);
     if (isLive) {
       await api('verify_resource_progress', {
         user_id: userId,
         plan_id: planId,
         verified,
+        review_note: cleanNote,
       });
       return;
     }
@@ -673,8 +682,10 @@ export function CampProvider({ children }: { children: ReactNode }) {
     const nowIso = new Date().toISOString();
     if (existing) {
       if (verified) existing.status = 'completed';
+      else if (cleanNote) existing.status = 'in_progress';
       existing.verified = verified;
       existing.verified_at = verified ? nowIso : null;
+      existing.review_note = cleanNote;
       existing.updated_at = nowIso;
     } else {
       next.resource_progress.push({
@@ -683,8 +694,10 @@ export function CampProvider({ children }: { children: ReactNode }) {
         plan_id: planId,
         status: verified ? 'completed' : 'in_progress',
         transcript_url: '',
+        has_proof: false,
         verified,
         verified_at: verified ? nowIso : null,
+        review_note: cleanNote,
         updated_at: nowIso,
       });
     }

@@ -1,4 +1,5 @@
-import { type Activity, type CampData, type Profile, type ReadResults, type Role, type SyncHealth, teamSlugForDomain } from '../types';
+import { type Activity, type AdminResourceSubmission, type CampData, type Profile, type ReadResults, type Role, type SyncHealth, teamSlugForDomain } from '../types';
+import { parseResourceProofUrl } from './resources';
 import { rankAt, slotsUsed, summarize } from './rules';
 
 export const emptySync: SyncHealth = {
@@ -253,7 +254,16 @@ export function previewRead<N extends keyof ReadResults>(
         contributions: activity.items,
         daily_contributions: buildDaily(mineActivity),
         resource_progress: registered && p
-          ? (data.resource_progress || []).filter((rp) => rp.user_id === p!.id)
+          ? (data.resource_progress || [])
+            .filter((rp) => rp.user_id === p!.id)
+            .map((rp) => ({
+              ...rp,
+              transcript_url: rp.transcript_url.startsWith('https://learn.microsoft.com/')
+                ? rp.transcript_url
+                : '',
+              has_proof: Boolean(rp.transcript_url),
+              review_note: '',
+            }))
           : [],
         total: activity.total,
         page,
@@ -441,12 +451,13 @@ export function previewRead<N extends keyof ReadResults>(
       const profiles = data.profiles.filter((p) =>
         p.username.toLowerCase().includes(String(args.p_profile_query || '').toLowerCase())
       );
-      const resource_submissions = (data.resource_progress || [])
+      const rawSubmissions = (data.resource_progress || [])
         .map((rp) => {
           const profile = data.profiles.find((p) => p.id === rp.user_id);
           return profile
             ? {
               ...rp,
+              has_proof: Boolean(rp.transcript_url),
               username: profile.username,
               display_name: profile.display_name || profile.username,
               avatar_url: profile.avatar_url || '',
@@ -459,6 +470,51 @@ export function previewRead<N extends keyof ReadResults>(
               item.username.toLowerCase().includes(String(args.p_profile_query || '').toLowerCase()),
           )
         );
+      const driveUsersByFileId = new Map<string, string[]>();
+      const parsedSubmissions = rawSubmissions.map((item) => {
+        const parsed = parseResourceProofUrl(item.transcript_url);
+        if (parsed.ok && parsed.kind === 'drive' && parsed.driveFileId) {
+          const list = driveUsersByFileId.get(parsed.driveFileId) || [];
+          if (!list.includes(item.username)) list.push(item.username);
+          driveUsersByFileId.set(parsed.driveFileId, list);
+        }
+        return { item, parsed };
+      });
+      const resource_submissions: AdminResourceSubmission[] = parsedSubmissions.map(({ item, parsed }) => {
+        if (!parsed.ok || parsed.kind === 'none') {
+          return {
+            ...item,
+            proof_kind: 'none',
+            drive_file_id: '',
+            drive_preview_url: '',
+            learn_share_id: '',
+            duplicate_with: [],
+            transcript_summary: null,
+          };
+        }
+        if (parsed.kind === 'drive') {
+          return {
+            ...item,
+            proof_kind: 'drive',
+            drive_file_id: parsed.driveFileId,
+            drive_preview_url: parsed.previewImageUrl,
+            learn_share_id: '',
+            duplicate_with: (driveUsersByFileId.get(parsed.driveFileId) || []).filter(
+              (u) => u !== item.username,
+            ),
+            transcript_summary: null,
+          };
+        }
+        return {
+          ...item,
+          proof_kind: 'transcript',
+          drive_file_id: '',
+          drive_preview_url: '',
+          learn_share_id: parsed.learnShareId,
+          duplicate_with: [],
+          transcript_summary: null,
+        };
+      });
       result = {
         projects: projects.filter((p) => p.status === 'approved'),
         profiles: profiles.slice(0, 25),

@@ -23,6 +23,7 @@ import {
   teamSlugForDomain,
 } from './github-org.mjs';
 import { isGenericCommitTitle } from './auto-label.mjs';
+import { validateResourceProofInput } from './resource-proof.mjs';
 import { parseRepository, safeExternalUrl } from './validation.mjs';
 
 export class WriteHttpError extends Error {
@@ -62,21 +63,6 @@ function optionalHttpsUrl(value, label) {
   if (!value) return '';
   const result = text(value, label, 1, 500);
   if (!safeExternalUrl(result)) throw new WriteHttpError(400, `${label} must use HTTPS.`);
-  return result;
-}
-
-function optionalLearnUrl(value) {
-  if (!value) return '';
-  const result = text(value, 'Transcript URL', 1, 500);
-  let parsed;
-  try {
-    parsed = new URL(result);
-  } catch {
-    throw new WriteHttpError(400, 'Enter a valid Microsoft Learn transcript or profile URL.');
-  }
-  if (parsed.protocol !== 'https:' || parsed.hostname.toLowerCase() !== 'learn.microsoft.com') {
-    throw new WriteHttpError(400, 'Transcript link must start with https://learn.microsoft.com/.');
-  }
   return result;
 }
 
@@ -1157,12 +1143,16 @@ export async function handleCampWrite({
     case 'save_resource_progress': {
       const plan = resourcePlanId(body.plan_id);
       const status = resourceStatus(body.status);
-      const transcriptUrl = optionalLearnUrl(body.transcript_url ?? '');
+      const rawProof = text(body.transcript_url ?? '', 'Proof URL', 0, 500);
+      const proof = validateResourceProofInput({ status, proofUrl: rawProof });
+      if (!proof.ok) {
+        throw new WriteHttpError(400, proof.error);
+      }
       const progress = await service.rpc('upsert_resource_progress', {
         p_actor: actor,
         p_plan_id: plan,
         p_status: status,
-        p_transcript_url: transcriptUrl,
+        p_transcript_url: proof.url,
       });
       return { success: true, progress };
     }
@@ -1170,11 +1160,13 @@ export async function handleCampWrite({
       const targetUser = uuid(body.user_id);
       const plan = resourcePlanId(body.plan_id);
       const verified = body.verified !== false;
+      const reviewNote = text(body.review_note ?? '', 'Review note', 0, 500);
       const progress = await service.rpc('verify_resource_progress', {
         p_actor: actor,
         p_target_user: targetUser,
         p_plan_id: plan,
         p_verified: verified,
+        p_review_note: reviewNote,
       });
       return { success: true, progress };
     }

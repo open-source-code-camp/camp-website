@@ -2232,7 +2232,7 @@ test('runCampSync fetches GitHub metadata/PRs and calls save_repository_metadata
   assert.equal(finishedRuns[0].p_checked, 1);
 });
 
-test('save_resource_progress and verify_resource_progress enforce Microsoft Learn URLs and call RPCs', async () => {
+test('save_resource_progress and verify_resource_progress enforce Drive or Learn proof URLs and call RPCs', async () => {
   const rpcCalls = [];
   const fetchImpl = async (input, init = {}) => {
     const url = String(input);
@@ -2282,7 +2282,7 @@ test('save_resource_progress and verify_resource_progress enforce Microsoft Lear
   );
   assert.equal(badUrlRes.status, 400);
 
-  const saveRes = await handler(
+  const missingProofRes = await handler(
     new Request('https://camp.example/api/camp/write', {
       method: 'POST',
       headers: { Authorization: 'Bearer jwt', 'Content-Type': 'application/json' },
@@ -2290,13 +2290,56 @@ test('save_resource_progress and verify_resource_progress enforce Microsoft Lear
         action: 'save_resource_progress',
         plan_id: 'basic',
         status: 'completed',
-        transcript_url: 'https://learn.microsoft.com/en-us/users/student/transcript',
+        transcript_url: '',
       }),
     }),
   );
-  assert.equal(saveRes.status, 200);
+  assert.equal(missingProofRes.status, 400);
+
+  const folderDriveRes = await handler(
+    new Request('https://camp.example/api/camp/write', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'save_resource_progress',
+        plan_id: 'basic',
+        status: 'completed',
+        transcript_url: 'https://drive.google.com/drive/folders/1234567890abcdef',
+      }),
+    }),
+  );
+  assert.equal(folderDriveRes.status, 400);
+
+  const saveTranscriptRes = await handler(
+    new Request('https://camp.example/api/camp/write', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'save_resource_progress',
+        plan_id: 'basic',
+        status: 'completed',
+        transcript_url: 'https://learn.microsoft.com/en-us/users/student/transcript/7ozqeb6q9l9965x',
+      }),
+    }),
+  );
+  assert.equal(saveTranscriptRes.status, 200);
   assert.equal(rpcCalls[0].payload.p_plan_id, 'basic');
   assert.equal(rpcCalls[0].payload.p_status, 'completed');
+
+  const saveDriveRes = await handler(
+    new Request('https://camp.example/api/camp/write', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'save_resource_progress',
+        plan_id: 'ai-ml',
+        status: 'completed',
+        transcript_url: 'https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUv/view?usp=sharing',
+      }),
+    }),
+  );
+  assert.equal(saveDriveRes.status, 200);
+  assert.equal(rpcCalls[1].payload.p_plan_id, 'ai-ml');
 
   const verifyRes = await handler(
     new Request('https://camp.example/api/camp/write', {
@@ -2306,11 +2349,126 @@ test('save_resource_progress and verify_resource_progress enforce Microsoft Lear
         action: 'verify_resource_progress',
         user_id: '22222222-2222-4222-8222-222222222222',
         plan_id: 'basic',
-        verified: true,
+        verified: false,
+        review_note: 'Show profile popup email next to completion badge.',
       }),
     }),
   );
   assert.equal(verifyRes.status, 200);
-  assert.equal(rpcCalls[1].payload.p_verified, true);
+  assert.equal(rpcCalls[2].payload.p_verified, false);
+  assert.equal(
+    rpcCalls[2].payload.p_review_note,
+    'Show profile popup email next to completion badge.',
+  );
+});
+
+test('get_admin_overview enriches Drive screenshots, flags duplicates, and fetches Learn transcript summaries', async () => {
+  const fetchImpl = async (input) => {
+    const url = String(input);
+    if (url.endsWith('/rest/v1/rpc/get_admin_overview')) {
+      return new Response(
+        JSON.stringify({
+          projects: [],
+          profiles: [],
+          mentor_profiles: [],
+          domains: [],
+          mentors: [],
+          slots: [],
+          resource_submissions: [
+            {
+              user_id: 'u-1',
+              username: 'alice',
+              display_name: 'Alice',
+              avatar_url: '',
+              plan_id: 'basic',
+              status: 'completed',
+              transcript_url: 'https://drive.google.com/file/d/1SameDriveFileId1234/view?usp=sharing',
+              verified: false,
+              review_note: '',
+              updated_at: '2026-12-15T10:00:00Z',
+            },
+            {
+              user_id: 'u-2',
+              username: 'bob',
+              display_name: 'Bob',
+              avatar_url: '',
+              plan_id: 'basic',
+              status: 'completed',
+              transcript_url: 'https://drive.google.com/open?id=1SameDriveFileId1234',
+              verified: false,
+              review_note: '',
+              updated_at: '2026-12-15T10:05:00Z',
+            },
+            {
+              user_id: 'u-3',
+              username: 'carol',
+              display_name: 'Carol',
+              avatar_url: '',
+              plan_id: 'basic',
+              status: 'completed',
+              transcript_url: 'https://learn.microsoft.com/en-us/users/carol/transcript/7ozqeb6q9l9965x',
+              verified: false,
+              review_note: '',
+              updated_at: '2026-12-15T10:10:00Z',
+            },
+          ],
+          sync_runs: [],
+          audit_logs: [],
+          total_profiles: 0,
+          total_audit_logs: 0,
+          page: 1,
+          page_size: 25,
+          sync: {},
+        }),
+        { status: 200 },
+      );
+    }
+    if (url === 'https://learn.microsoft.com/api/profiles/transcript/share/7ozqeb6q9l9965x') {
+      return new Response(
+        JSON.stringify({
+          userName: 'Carol Builder',
+          totalModulesCompleted: 5,
+          totalLearningPathsCompleted: 1,
+          totalTrainingMinutes: 140,
+          modulesCompleted: [
+            { title: 'Introduction to GitHub' },
+            { title: 'Communicate using Markdown' },
+          ],
+        }),
+        { status: 200 },
+      );
+    }
+    return new Response('{}', { status: 404 });
+  };
+
+  const handler = createCampHandler({
+    env: {
+      SUPABASE_URL: 'https://example.supabase.co',
+      SUPABASE_ANON_KEY: 'anon-key',
+    },
+    fetchImpl,
+  });
+
+  const res = await handler(
+    new Request('https://camp.example/api/camp/read/get_admin_overview', {
+      headers: { Authorization: 'Bearer jwt' },
+    }),
+  );
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  const [alice, bob, carol] = body.resource_submissions;
+  assert.equal(alice.proof_kind, 'drive');
+  assert.equal(alice.drive_file_id, '1SameDriveFileId1234');
+  assert.match(alice.drive_preview_url, /thumbnail\?id=1SameDriveFileId1234/);
+  assert.deepEqual(alice.duplicate_with, ['bob']);
+  assert.deepEqual(bob.duplicate_with, ['alice']);
+  assert.equal(carol.proof_kind, 'transcript');
+  assert.equal(carol.transcript_summary?.found, true);
+  assert.equal(carol.transcript_summary?.user_name, 'Carol Builder');
+  assert.equal(carol.transcript_summary?.total_modules, 5);
+  assert.deepEqual(carol.transcript_summary?.sample_modules, [
+    'Introduction to GitHub',
+    'Communicate using Markdown',
+  ]);
 });
 

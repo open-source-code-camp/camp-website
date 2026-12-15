@@ -5,7 +5,12 @@ create table if not exists public.resource_progress (
   user_id uuid not null references public.profiles(id) on delete cascade,
   plan_id text not null check (plan_id in ('basic', 'ai-ml', 'web-dev')),
   status text not null default 'not_started' check (status in ('not_started', 'in_progress', 'completed')),
-  transcript_url text not null default '' check (transcript_url = '' or transcript_url ~ '^https://learn[.]microsoft[.]com/'),
+  transcript_url text not null default '' check (
+    transcript_url = ''
+    or transcript_url ~ '^https://learn[.]microsoft[.]com/'
+    or transcript_url ~ '^https://drive[.]google[.]com/'
+  ),
+  review_note text not null default '' check (char_length(review_note) <= 500),
   verified boolean not null default false,
   verified_by uuid references public.profiles(id) on delete set null,
   verified_at timestamptz,
@@ -17,12 +22,16 @@ create index if not exists resource_progress_user_idx on public.resource_progres
 
 alter table public.resource_progress enable row level security;
 
-create policy resource_progress_public_read on public.resource_progress
-  for select to anon, authenticated
-  using (true);
+create policy resource_progress_owner_or_staff_read on public.resource_progress
+  for select to authenticated
+  using (
+    user_id = (select auth.uid())
+    or (select private.is_admin())
+    or exists (select 1 from public.domain_mentors dm where dm.user_id = (select auth.uid()))
+  );
 
 revoke all on public.resource_progress from anon, authenticated;
-grant select on public.resource_progress to anon, authenticated;
+grant select on public.resource_progress to authenticated;
 grant all on public.resource_progress to service_role;
 
 create or replace function public.upsert_resource_progress(
@@ -45,8 +54,13 @@ begin
   if p_status not in ('not_started', 'in_progress', 'completed') then
     raise exception 'Choose a valid progress status.';
   end if;
-  if clean_url <> '' and clean_url !~ '^https://learn[.]microsoft[.]com/' then
-    raise exception 'Transcript link must start with https://learn.microsoft.com/.';
+  if clean_url <> ''
+    and clean_url !~ '^https://learn[.]microsoft[.]com/'
+    and clean_url !~ '^https://drive[.]google[.]com/' then
+    raise exception 'Submit a Google Drive file URL or a Microsoft Learn transcript URL.';
+  end if;
+  if p_status = 'completed' and clean_url = '' then
+    raise exception 'Submit either a Google Drive screenshot URL or a Microsoft Learn transcript URL before marking completed.';
   end if;
 
   insert into public.resource_progress (
@@ -84,6 +98,7 @@ begin
       then null
       else public.resource_progress.verified_at
     end,
+    review_note = '',
     updated_at = now()
   returning * into saved;
 
@@ -92,7 +107,7 @@ begin
     p_actor,
     'resource_progress.updated',
     p_plan_id,
-    jsonb_build_object('status', saved.status, 'has_transcript', saved.transcript_url <> '')
+    jsonb_build_object('status', saved.status, 'has_proof', saved.transcript_url <> '')
   );
 
   return jsonb_build_object(
@@ -101,8 +116,10 @@ begin
     'plan_id', saved.plan_id,
     'status', saved.status,
     'transcript_url', saved.transcript_url,
+    'has_proof', (saved.transcript_url <> ''),
     'verified', saved.verified,
     'verified_at', saved.verified_at,
+    'review_note', saved.review_note,
     'updated_at', saved.updated_at
   );
 end;
@@ -112,10 +129,12 @@ create or replace function public.verify_resource_progress(
   p_actor uuid,
   p_target_user uuid,
   p_plan_id text,
-  p_verified boolean default true
+  p_verified boolean default true,
+  p_review_note text default ''
 ) returns jsonb
 language plpgsql security invoker set search_path = '' as $$
 declare
+  clean_note text := left(btrim(coalesce(p_review_note, '')), 500);
   saved public.resource_progress;
 begin
   if p_actor is null then
@@ -144,6 +163,7 @@ begin
     verified,
     verified_by,
     verified_at,
+    review_note,
     updated_at
   )
   values (
@@ -153,16 +173,19 @@ begin
     coalesce(p_verified, true),
     case when coalesce(p_verified, true) then p_actor else null end,
     case when coalesce(p_verified, true) then now() else null end,
+    clean_note,
     now()
   )
   on conflict (user_id, plan_id) do update set
     status = case
       when coalesce(p_verified, true) then 'completed'
+      when clean_note <> '' then 'in_progress'
       else public.resource_progress.status
     end,
     verified = coalesce(p_verified, true),
     verified_by = case when coalesce(p_verified, true) then p_actor else null end,
     verified_at = case when coalesce(p_verified, true) then now() else null end,
+    review_note = clean_note,
     updated_at = now()
   returning * into saved;
 
@@ -171,7 +194,11 @@ begin
     p_actor,
     'resource_progress.verified',
     p_target_user::text || ':' || p_plan_id,
-    jsonb_build_object('plan_id', p_plan_id, 'verified', saved.verified)
+    jsonb_build_object(
+      'plan_id', p_plan_id,
+      'verified', saved.verified,
+      'review_note', saved.review_note
+    )
   );
 
   return jsonb_build_object(
@@ -180,11 +207,39 @@ begin
     'plan_id', saved.plan_id,
     'status', saved.status,
     'transcript_url', saved.transcript_url,
+    'has_proof', (saved.transcript_url <> ''),
     'verified', saved.verified,
     'verified_at', saved.verified_at,
+    'review_note', saved.review_note,
     'updated_at', saved.updated_at
   );
 end;
+$$;
+
+create or replace function private.public_resource_progress(p_user_id uuid)
+returns jsonb
+language sql stable security definer set search_path = '' as $$
+  select coalesce((
+    select jsonb_agg(
+      jsonb_build_object(
+        'id', rp.id,
+        'user_id', rp.user_id,
+        'plan_id', rp.plan_id,
+        'status', rp.status,
+        'transcript_url', case
+          when rp.transcript_url ~ '^https://learn[.]microsoft[.]com/' then rp.transcript_url
+          else ''
+        end,
+        'has_proof', (rp.transcript_url <> ''),
+        'verified', rp.verified,
+        'verified_at', rp.verified_at,
+        'updated_at', rp.updated_at
+      )
+      order by case rp.plan_id when 'basic' then 1 when 'ai-ml' then 2 else 3 end
+    )
+    from public.resource_progress rp
+    where rp.user_id = p_user_id
+  ), '[]'::jsonb);
 $$;
 
 create or replace function public.get_contributor(
@@ -251,23 +306,10 @@ language sql stable security invoker set search_path = '' as $$
     ),
     'contributions', coalesce((select jsonb_agg(to_jsonb(r) order by r.merged_at desc, r.id) from page_rows r), '[]'::jsonb),
     'daily_contributions', coalesce((select jsonb_agg(jsonb_build_object('date', day_str, 'count', cnt) order by day_str) from daily_30d), '[]'::jsonb),
-    'resource_progress', coalesce((
-      select jsonb_agg(
-        jsonb_build_object(
-          'id', rp.id,
-          'user_id', rp.user_id,
-          'plan_id', rp.plan_id,
-          'status', rp.status,
-          'transcript_url', rp.transcript_url,
-          'verified', rp.verified,
-          'verified_at', rp.verified_at,
-          'updated_at', rp.updated_at
-        )
-        order by case rp.plan_id when 'basic' then 1 when 'ai-ml' then 2 else 3 end
-      )
-      from public.resource_progress rp
-      join registered reg on reg.id = rp.user_id
-    ), '[]'::jsonb),
+    'resource_progress', coalesce(
+      private.public_resource_progress((select id from registered)),
+      '[]'::jsonb
+    ),
     'total', (select count(*) from activity),
     'page', greatest(1, p_page),
     'page_size', least(50, greatest(1, p_page_size))
@@ -385,7 +427,25 @@ begin
       join public.domains d on d.id = m.domain_id
       where m.user_id = actor
     ), '[]'::jsonb),
-    'resource_progress', coalesce(activity->'resource_progress', '[]'::jsonb),
+    'resource_progress', coalesce((
+      select jsonb_agg(
+        jsonb_build_object(
+          'id', rp.id,
+          'user_id', rp.user_id,
+          'plan_id', rp.plan_id,
+          'status', rp.status,
+          'transcript_url', rp.transcript_url,
+          'has_proof', (rp.transcript_url <> ''),
+          'verified', rp.verified,
+          'verified_at', rp.verified_at,
+          'review_note', rp.review_note,
+          'updated_at', rp.updated_at
+        )
+        order by case rp.plan_id when 'basic' then 1 when 'ai-ml' then 2 else 3 end
+      )
+      from public.resource_progress rp
+      where rp.user_id = actor
+    ), '[]'::jsonb),
     'contributions', activity->'contributions',
     'daily_contributions', coalesce(activity->'daily_contributions', '[]'::jsonb),
     'mentor_daily_contributions', coalesce((
@@ -470,8 +530,10 @@ begin
           'plan_id', rp.plan_id,
           'status', rp.status,
           'transcript_url', rp.transcript_url,
+          'has_proof', (rp.transcript_url <> ''),
           'verified', rp.verified,
           'verified_at', rp.verified_at,
+          'review_note', rp.review_note,
           'updated_at', rp.updated_at
         )
         order by rp.verified asc, rp.updated_at desc, rp.id
@@ -505,7 +567,8 @@ begin
 end;
 $$;
 
-revoke all on function public.upsert_resource_progress(uuid, text, text, text), public.verify_resource_progress(uuid, uuid, text, boolean) from public, anon, authenticated;
-grant execute on function public.upsert_resource_progress(uuid, text, text, text), public.verify_resource_progress(uuid, uuid, text, boolean) to service_role;
+revoke all on function public.upsert_resource_progress(uuid, text, text, text), public.verify_resource_progress(uuid, uuid, text, boolean, text) from public, anon, authenticated;
+grant execute on function public.upsert_resource_progress(uuid, text, text, text), public.verify_resource_progress(uuid, uuid, text, boolean, text) to service_role;
+grant execute on function private.public_resource_progress(uuid) to anon, authenticated, service_role;
 grant execute on function public.get_contributor(text, integer, integer) to anon, authenticated, service_role;
 grant execute on function public.get_my_dashboard(integer, integer), public.get_admin_overview(text, integer, integer) to authenticated, service_role;

@@ -397,7 +397,7 @@ describe('camp preview workflows', () => {
     expect(screen.getByRole('heading', { name: 'Recent commits' })).toBeTruthy();
     expect(screen.getByText(/set up core project structure and README/)).toBeTruthy();
   });
-  it('displays Microsoft Learn plans on /resources, tracks progress, shows shareable progress, and lets admin verify', async () => {
+  it('displays Microsoft Learn plans on /resources, supports Drive screenshot & transcript proofs, protects privacy publicly, and lets admin review', async () => {
     window.history.replaceState({}, '', '/resources');
     render(<App />);
 
@@ -414,30 +414,62 @@ describe('camp preview workflows', () => {
     fireEvent.change(screen.getByLabelText('Progress status for basic'), {
       target: { value: 'completed' },
     });
-    fireEvent.change(screen.getByLabelText('Microsoft Learn transcript URL for basic'), {
-      target: { value: 'https://learn.microsoft.com/en-us/users/camp-builder/transcript' },
+    // Completing without proof shows validation error
+    fireEvent.click(screen.getAllByRole('button', { name: 'Save progress' })[0]);
+    await waitFor(() =>
+      expect(screen.getByRole('status').textContent).toContain('Google Drive screenshot URL')
+    );
+
+    // Submit Microsoft Learn transcript on basic plan and Drive screenshot on ai-ml plan
+    fireEvent.change(screen.getByLabelText('Proof URL for basic'), {
+      target: { value: 'https://learn.microsoft.com/en-us/users/camp-builder/transcript/7ozqeb6q9l9965x' },
     });
     fireEvent.click(screen.getAllByRole('button', { name: 'Save progress' })[0]);
-
     await waitFor(() =>
       expect(screen.getByRole('status').textContent).toContain('Resource progress saved')
     );
 
-    // Visit shareable builder profile to verify shared Microsoft Learn resource section renders
+    fireEvent.change(screen.getByLabelText('Progress status for ai-ml'), {
+      target: { value: 'completed' },
+    });
+    fireEvent.change(screen.getByLabelText('Proof URL for ai-ml'), {
+      target: { value: 'https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUv/view?usp=sharing' },
+    });
+    expect(screen.getByText(/Google Drive screenshot detected/)).toBeTruthy();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Save progress' })[1]);
+    await waitFor(() =>
+      expect(screen.getByRole('status').textContent).toContain('Resource progress saved')
+    );
+
+    // Visit shareable builder profile: public #resources never exposes Drive URL
     fireEvent.click(screen.getByRole('link', { name: /View shareable profile/ }));
     expect(screen.getByRole('heading', { name: 'Microsoft Learn Resources' })).toBeTruthy();
     expect(screen.getAllByText('Completed · awaiting check').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText(/Screenshot proof submitted for organizer verification/)).toBeTruthy();
+    expect(document.body.innerHTML).not.toContain('1AbCdEfGhIjKlMnOpQrStUv');
 
-    // Switch to Admin and verify submitted Microsoft Learn plan
+    // Switch to Admin and verify submitted proofs (sees Drive preview, can request fix or verify)
     fireEvent.change(screen.getByRole('combobox', { name: 'View as' }), {
       target: { value: 'admin' },
     });
     fireEvent.click(screen.getByRole('link', { name: 'My camp' }));
     fireEvent.click(screen.getByRole('link', { name: 'Camp settings' }));
     expect(screen.getByRole('heading', { name: /Microsoft Learn & certificate verification/ })).toBeTruthy();
-    fireEvent.click(screen.getAllByRole('button', { name: 'Verify for certificate' })[0]);
+    expect(screen.getByAltText(/Google Drive screenshot proof from @you/)).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('Review note for you ai-ml'), {
+      target: { value: 'Crop shows email cut off; please capture full top-right profile card.' },
+    });
+    const aiCard = screen.getByLabelText('Review note for you ai-ml').closest('.resource-submission-card') as HTMLElement;
+    fireEvent.click(within(aiCard).getByRole('button', { name: 'Request fix' }));
     await waitFor(() =>
-      expect(screen.getByRole('status').textContent).toContain('Verified Basic Foundation Plan')
+      expect(screen.getByRole('status').textContent).toContain('Requested proof update from @you')
+    );
+
+    const basicCard = screen.getByLabelText('Review note for you basic').closest('.resource-submission-card') as HTMLElement;
+    fireEvent.click(within(basicCard).getByRole('button', { name: 'Verify for certificate' }));
+    await waitFor(() =>
+      expect(screen.getByRole('status').textContent).toContain('Verified Basic Foundation Plan for @you')
     );
   });
 });

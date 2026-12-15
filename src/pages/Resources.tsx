@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import { useCamp } from '../context/CampContext';
 import { External, PageHeading, ReadError, Status } from '../components/UI';
-import { MICROSOFT_LEARN_PLANS, resourceStatusLabel } from '../lib/resources';
+import { MICROSOFT_LEARN_PLANS, parseResourceProofUrl, resourceStatusLabel } from '../lib/resources';
 import { useCampRead } from '../lib/use-camp-read';
 import type { ResourcePlanId, ResourceProgress, ResourceProgressStatus } from '../types';
 
@@ -35,6 +35,9 @@ function ResourcePlanForm({
     setUrl(entry?.transcript_url || '');
   }, [entry?.transcript_url, planId]);
 
+  const parsedProof = parseResourceProofUrl(url);
+  const missingProofForCompleted = status === 'completed' && !url.trim();
+
   return (
     <form
       className='resource-progress-form'
@@ -48,6 +51,11 @@ function ResourcePlanForm({
         }
       }}
     >
+      {entry?.review_note && !entry.verified && (
+        <p className='resource-review-note' role='alert'>
+          <strong>Organizer note:</strong> {entry.review_note}
+        </p>
+      )}
       <label>
         Your progress
         <select
@@ -62,16 +70,38 @@ function ResourcePlanForm({
         </select>
       </label>
       <label>
-        Microsoft Learn Profile / Shared Transcript URL (optional)
+        Proof URL (Google Drive screenshot OR Microsoft Learn transcript)
         <input
           type='url'
-          aria-label={`Microsoft Learn transcript URL for ${planId}`}
-          placeholder='https://learn.microsoft.com/en-us/users/your-handle/transcript'
+          aria-label={`Proof URL for ${planId}`}
+          placeholder='https://drive.google.com/file/d/.../view or https://learn.microsoft.com/...'
           value={url}
           onChange={(e) => setUrl(e.target.value)}
           disabled={busy}
         />
       </label>
+      {url.trim()
+        ? (
+          parsedProof.ok
+            ? (
+              <p className='resource-hint resource-hint-ok'>
+                {parsedProof.kind === 'drive'
+                  ? 'Google Drive screenshot detected — visible only to organizers.'
+                  : parsedProof.learnShareId
+                  ? 'Microsoft Learn transcript detected (share ID ready for verification).'
+                  : 'Microsoft Learn URL detected (use your /transcript/<shareId> link if available).'}
+              </p>
+            )
+            : <p className='resource-hint resource-hint-error'>{parsedProof.error}</p>
+        )
+        : missingProofForCompleted
+        ? (
+          <p className='resource-hint resource-hint-warn'>
+            Submit either a Google Drive screenshot link or a Microsoft Learn transcript URL before
+            marking Completed.
+          </p>
+        )
+        : null}
       <button type='submit' className='button secondary small-button' disabled={busy}>
         {busy ? 'Saving…' : 'Save progress'}
       </button>
@@ -133,10 +163,13 @@ export function Resources() {
                 so Microsoft Learn logs your completion under the Ambassador plan.
               </li>
               <li>
-                Mark your status here, paste your{' '}
-                <code>https://learn.microsoft.com/...</code>{' '}
-                <strong>Shared Transcript / Profile URL</strong> for organizer verification, and
-                share your public builder link.
+                Mark <strong>Completed</strong> here and submit <strong>either</strong>: (1) a{' '}
+                <strong>Google Drive link</strong> to a screenshot showing your top-right profile
+                popup (name &amp; email) alongside the{' '}
+                <em>“Congrats on completing … plan!”</em> banner (set Drive access to{' '}
+                <em>Anyone with the link can view</em> — Drive links stay private to organizers),{' '}
+                <strong>or</strong> (2) your{' '}
+                <strong>Microsoft Learn Shared Transcript URL</strong>.
               </li>
             </ol>
           </div>

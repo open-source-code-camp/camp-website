@@ -16,20 +16,38 @@ export type Role = 'participant' | 'mentor' | 'admin';
 export type PortalView = 'mentor' | 'contributor';
 export type ResourcePlanId = 'basic' | 'ai-ml' | 'web-dev';
 export type ResourceProgressStatus = 'not_started' | 'in_progress' | 'completed';
+export type ResourceProofKind = 'none' | 'drive' | 'transcript';
+export interface TranscriptSummary {
+  found: boolean;
+  error?: string;
+  user_name?: string;
+  total_modules?: number;
+  total_paths?: number;
+  total_minutes?: number;
+  sample_modules?: string[];
+}
 export interface ResourceProgress {
   id?: string;
   user_id: string;
   plan_id: ResourcePlanId;
   status: ResourceProgressStatus;
   transcript_url: string;
+  has_proof?: boolean;
   verified: boolean;
   verified_at?: string | null;
+  review_note?: string;
   updated_at: string;
 }
 export interface AdminResourceSubmission extends ResourceProgress {
   username: string;
   display_name: string;
   avatar_url: string;
+  proof_kind?: ResourceProofKind;
+  drive_file_id?: string;
+  drive_preview_url?: string;
+  learn_share_id?: string;
+  duplicate_with?: string[];
+  transcript_summary?: TranscriptSummary | null;
 }
 export interface DailyContribution {
   date: string;

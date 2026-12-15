@@ -145,17 +145,27 @@ select public.test_assert(
 );
 reset role;
 
--- Microsoft Learn resource progress & certificate verification
+-- Microsoft Learn & Google Drive screenshot resource progress + certificate verification
 set role service_role;
 select public.test_expect_error(
   $cmd$select public.upsert_resource_progress('00000000-0000-0000-0000-000000000003','basic','completed','https://evil.example.com/transcript')$cmd$,
-  'learn.microsoft.com'
+  'Google Drive file URL'
+);
+select public.test_expect_error(
+  $cmd$select public.upsert_resource_progress('00000000-0000-0000-0000-000000000003','basic','completed','')$cmd$,
+  'before marking completed'
 );
 select public.upsert_resource_progress(
   '00000000-0000-0000-0000-000000000003',
   'basic',
   'completed',
-  'https://learn.microsoft.com/en-us/users/builder-3/transcript'
+  'https://learn.microsoft.com/en-us/users/builder-3/transcript/7ozqeb6q9l9965x'
+);
+select public.upsert_resource_progress(
+  '00000000-0000-0000-0000-000000000003',
+  'ai-ml',
+  'completed',
+  'https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUv/view?usp=sharing'
 );
 select public.test_expect_error(
   $cmd$select public.verify_resource_progress('00000000-0000-0000-0000-000000000003','00000000-0000-0000-0000-000000000003','basic',true)$cmd$,
@@ -169,20 +179,47 @@ select public.verify_resource_progress(
   '00000000-0000-0000-0000-000000000001',
   '00000000-0000-0000-0000-000000000003',
   'basic',
-  true
+  true,
+  ''
+);
+select public.verify_resource_progress(
+  '00000000-0000-0000-0000-000000000001',
+  '00000000-0000-0000-0000-000000000003',
+  'ai-ml',
+  false,
+  'Please include your profile email popup in the screenshot.'
 );
 reset role;
 set role anon;
+select public.test_expect_error(
+  $cmd$select count(*) from public.resource_progress$cmd$,
+  'permission denied'
+);
 select public.test_assert(
-  (public.get_contributor('builder-3')->'resource_progress'->0->>'verified')::boolean=true,
-  'public contributor profile exposes verified Microsoft Learn progress for sharing'
+  (public.get_contributor('builder-3')->'resource_progress'->0->>'verified')::boolean=true
+  and (public.get_contributor('builder-3')->'resource_progress'->0->>'transcript_url') like 'https://learn.microsoft.com/%',
+  'public contributor profile exposes verified Microsoft Learn transcript URL for sharing'
+);
+select public.test_assert(
+  (public.get_contributor('builder-3')->'resource_progress'->1->>'transcript_url')=''
+  and (public.get_contributor('builder-3')->'resource_progress'->1->>'has_proof')::boolean=true,
+  'public contributor profile keeps Google Drive screenshot URL private while indicating proof was submitted'
+);
+reset role;
+set role authenticated;
+set request.jwt.claim.sub='00000000-0000-0000-0000-000000000003';
+select public.test_assert(
+  (public.get_my_dashboard()->'resource_progress'->1->>'transcript_url') like 'https://drive.google.com/%'
+  and (public.get_my_dashboard()->'resource_progress'->1->>'status')='in_progress'
+  and (public.get_my_dashboard()->'resource_progress'->1->>'review_note') like '%profile email popup%',
+  'contributor sees their own private Drive screenshot URL and organizer review note in dashboard'
 );
 reset role;
 set role authenticated;
 set request.jwt.claim.sub='00000000-0000-0000-0000-000000000001';
 select public.test_assert(
-  jsonb_array_length(public.get_admin_overview()->'resource_submissions')=1,
-  'admin overview exposes submitted Microsoft Learn progress for verification'
+  jsonb_array_length(public.get_admin_overview()->'resource_submissions')=2,
+  'admin overview exposes submitted Microsoft Learn & Drive screenshot progress for verification'
 );
 reset role;
 
