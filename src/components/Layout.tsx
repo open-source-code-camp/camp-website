@@ -3,6 +3,12 @@ import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
 import { CheckCircle2, Github, LogOut, Menu, Pickaxe, RotateCcw, X } from 'lucide-react';
 import { useEffect } from 'react';
 import { useCamp } from '../context/CampContext';
+import {
+  FirstVisitGuideModal,
+  hasSeenWelcomeGuide,
+  markWelcomeGuideSeen,
+  shouldAutoShowWelcomeGuide,
+} from './FirstVisitGuideModal';
 import { CampMark } from './UI';
 import type { Role } from '../types';
 
@@ -23,8 +29,22 @@ export function Layout() {
   } = useCamp();
   const [open, setOpen] = useState(false);
   const location = useLocation();
+  const [welcomeOpen, setWelcomeOpen] = useState(
+    () =>
+      !(user && (role === 'mentor' || role === 'admin')) &&
+      shouldAutoShowWelcomeGuide(location.pathname) &&
+      !hasSeenWelcomeGuide(),
+  );
+  const dismissWelcomeGuide = () => {
+    markWelcomeGuideSeen();
+    setWelcomeOpen(false);
+  };
   useEffect(() => {
     setOpen(false);
+    if (location.pathname === '/guide') {
+      markWelcomeGuideSeen();
+      setWelcomeOpen(false);
+    }
     if (location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView();
     else window.scrollTo(0, 0);
   }, [location.pathname, location.hash]);
@@ -192,6 +212,7 @@ export function Layout() {
           </span>
         </div>
       </footer>
+      {welcomeOpen && <FirstVisitGuideModal onDismiss={dismissWelcomeGuide} />}
       {toast && (
         <div className='toast' role='status'>
           <CheckCircle2 size={18} />

@@ -525,4 +525,78 @@ describe('camp preview workflows', () => {
     expect(screen.queryByText('#9 Second Web Slot Attempt')).toBeNull();
     expect(screen.getByText(/ai-ml-slot-3/)).toBeTruthy();
   });
+  it('renders the complete participant handbook with screenshots, copyable label snippets, zoom modal, and cross-links', () => {
+    window.history.replaceState({}, '', '/guide');
+    render(<App />);
+
+    expect(screen.getByRole('heading', { name: /How Open Source Code Camp 2\.0 works/ })).toBeTruthy();
+    expect(screen.getByRole('navigation', { name: 'Guide sections' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: /Where to find open maintainer slots/ })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: /How to open a slot-allocation PR/ })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: /Where to find approved projects/ })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: /How to write labels on regular & weekly challenge PRs/ })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: /Microsoft Learn plans & certificate verification/ })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: /Tracking PRs, mentor quality scores & Leaderboard/ })).toBeTruthy();
+
+    // All 13 screenshots render cleanly with /guide/ paths
+    const guideImages = Array.from(document.querySelectorAll('.handbook-figure img'));
+    expect(guideImages).toHaveLength(13);
+    expect(guideImages.every((img) => img.getAttribute('src')?.startsWith('/guide/'))).toBe(true);
+
+    // Copy snippet button updates to Copied
+    fireEvent.click(screen.getByRole('button', { name: 'Copy slot PR template' }));
+    expect(screen.getByRole('button', { name: 'Copied' })).toBeTruthy();
+
+    // Zoom modal opens and closes cleanly on screenshot click
+    fireEvent.click(screen.getByRole('button', { name: /Enlarge screenshot: 1\. Filling the GitHub PR Template/ }));
+    const zoomDialog = screen.getByRole('dialog');
+    expect(within(zoomDialog).getByRole('img', { name: '1. Filling the GitHub PR Template' })).toBeTruthy();
+    fireEvent.click(within(zoomDialog).getByRole('button', { name: 'Close dialog' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    // Cross-links from /projects and /resources point to the guide sections
+    const nav = screen.getByRole('navigation', { name: 'Main navigation' });
+    fireEvent.click(within(nav).getByRole('link', { name: 'Projects' }));
+    expect(screen.getByRole('link', { name: /How slot PRs & labels work/ }).getAttribute('href')).toBe(
+      '/guide#slot-allocation-pr',
+    );
+    fireEvent.click(within(nav).getByRole('link', { name: 'Resources' }));
+    expect(screen.getByRole('link', { name: /See screenshot walkthrough/ }).getAttribute('href')).toBe(
+      '/guide#microsoft-learn',
+    );
+  });
+  it('shows the participant guide automatically on first landing and remembers dismissal across visits', () => {
+    const firstMount = render(<App />);
+
+    // First-time visitor on / immediately sees the welcome guide modal with quick steps and preview shots
+    const welcomeModal = screen.getByRole('dialog');
+    expect(within(welcomeModal).getByRole('heading', { name: 'Welcome to Open Source Code Camp 2.0' })).toBeTruthy();
+    expect(within(welcomeModal).getByText('Find open maintainer slots')).toBeTruthy();
+    expect(within(welcomeModal).getByText('Submit a slot-allocation PR')).toBeTruthy();
+    expect(within(welcomeModal).getByRole('link', { name: /Open full illustrated guide/ }).getAttribute('href')).toBe(
+      '/guide',
+    );
+
+    // Dismissing marks it seen in localStorage and leaves the Hero guide CTA accessible
+    fireEvent.click(within(welcomeModal).getByRole('button', { name: 'Got it, continue to camp' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(localStorage.getItem('oscc-guide-first-visit-seen')).toBe('1');
+    expect(screen.getByRole('link', { name: 'Participant guide' }).getAttribute('href')).toBe('/guide');
+    firstMount.unmount();
+
+    // Reloading / does not re-open the popup once seen
+    const secondMount = render(<App />);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    secondMount.unmount();
+
+    // Navigating via Open full illustrated guide marks seen and lands on /guide cleanly
+    localStorage.clear();
+    window.history.replaceState({}, '', '/');
+    render(<App />);
+    const modal = screen.getByRole('dialog');
+    fireEvent.click(within(modal).getByRole('link', { name: /Open full illustrated guide/ }));
+    expect(localStorage.getItem('oscc-guide-first-visit-seen')).toBe('1');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByRole('heading', { name: /How Open Source Code Camp 2\.0 works/ })).toBeTruthy();
+  });
 });

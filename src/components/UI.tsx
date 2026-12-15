@@ -197,7 +197,12 @@ export function ProjectCard({ project }: { project: Project }) {
   );
 }
 export function Modal(
-  { title, children, onClose }: { title: string; children: ReactNode; onClose: () => void },
+  {
+    title,
+    children,
+    onClose,
+    className,
+  }: { title: string; children: ReactNode; onClose: () => void; className?: string },
 ) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -210,7 +215,7 @@ export function Modal(
   return (
     <dialog
       ref={ref}
-      className='modal'
+      className={className ? `modal ${className}` : 'modal'}
       onCancel={onClose}
       onClick={(event) => {
         if (event.target === event.currentTarget) onClose();

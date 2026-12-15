@@ -206,6 +206,9 @@ export function Home() {
               <Link to='/dashboard' className='button secondary'>
                 <PixelItem name='pickaxe' size={23} />Start building
               </Link>
+              <Link to='/guide' className='button secondary'>
+                <BookOpen size={18} />Participant guide
+              </Link>
             </div>
             <div className='hero-caption'>
               <span>
@@ -466,7 +469,7 @@ export function Home() {
             <h2>Your adventure has a starting point.</h2>
           </div>
           <Link to='/guide' className='text-link'>
-            <BookOpen size={17} />Read the Starter Quests
+            <BookOpen size={17} />Read the Camp Guide &amp; Starter Quests
           </Link>
         </div>
         <div className='journey-grid'>

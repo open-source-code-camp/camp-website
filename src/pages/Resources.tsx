@@ -169,7 +169,10 @@ export function Resources() {
                 <em>“Congrats on completing … plan!”</em> banner (set Drive access to{' '}
                 <em>Anyone with the link can view</em> — Drive links stay private to organizers),{' '}
                 <strong>or</strong> (2) your{' '}
-                <strong>Microsoft Learn Shared Transcript URL</strong>.
+                <strong>Microsoft Learn Shared Transcript URL</strong>.{' '}
+                <Link to='/guide#microsoft-learn' className='text-link'>
+                  See screenshot walkthrough
+                </Link>
               </li>
             </ol>
           </div>

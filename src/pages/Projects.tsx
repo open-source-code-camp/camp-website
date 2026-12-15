@@ -147,7 +147,10 @@ export function Projects() {
             <h2>Open maintainer slots</h2>
             <span className='sync-note'>
               Open a fork PR and check <code>[x] slot-allocation</code> in the PR description (or
-              start title with <code>[slot-allocation]</code>). First merged PR becomes maintainer.
+              start title with <code>[slot-allocation]</code>). First merged PR becomes maintainer.{' '}
+              <Link to='/guide#slot-allocation-pr' className='text-link'>
+                How slot PRs &amp; labels work
+              </Link>
             </span>
           </div>
           <div className='open-slots-grid'>
