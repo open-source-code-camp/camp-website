@@ -126,3 +126,12 @@ export const formatDate = (value: string) =>
     month: 'short',
     year: 'numeric',
   });
+
+export {
+  CP_LANGUAGES,
+  CP_DIFFICULTY_LABELS,
+  MAX_CP_SCREENSHOTS,
+  MAX_CP_SCREENSHOT_BYTES,
+  resolveCpScreenshotPreviewUrl,
+  normalizeCpScreenshotUrls,
+} from '../../server/cp-arena.mjs';

@@ -1519,6 +1519,25 @@ export function Dashboard() {
           )
           : (
             <>
+              {mentorAssignments.some((m) => m.domain_id === 'cp-dsa') && (
+                <div className='panel cp-arena-callout-banner'>
+                  <div>
+                    <h2>CP &amp; DSA Coding Arena — Problems &amp; Marking</h2>
+                    <p>
+                      Publish weekly coding challenges and evaluate participant solutions across
+                      Time Complexity (0–10), Space Complexity (0–10), and Overall Structure (0–10).
+                    </p>
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                    <Link to='/cp-dsa?tab=mentor' className='button primary small-button'>
+                      Open CP &amp; DSA Studio
+                    </Link>
+                    <Link to='/cp-dsa?tab=evaluator' className='button secondary small-button'>
+                      Open Evaluator Queue
+                    </Link>
+                  </div>
+                </div>
+              )}
               <MentorAccessPanel assignments={mentorAssignments} preview={preview} />
               <ContributionHeatmap series={heatmapSeries} />
 
@@ -2863,7 +2882,11 @@ export function Admin() {
         eyebrow='Keep the camp running smoothly'
         title='The world settings.'
         description='Manage registration, domain capacities, and mentor assignments. Administrative changes are recorded in the audit log.'
-      />
+      >
+        <Link to='/cp-dsa?tab=mentor' className='button secondary small-button'>
+          CP &amp; DSA Studio
+        </Link>
+      </PageHeading>
       <div className='admin-grid'>
         <section className='panel'>
           <div className='panel-title'>

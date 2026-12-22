@@ -8,6 +8,7 @@ const mode = resolveAppMode(
   key,
   import.meta.env.DEV || import.meta.env.MODE === 'test',
 );
+export const supabaseUrl = String(url || '').trim();
 export const configurationError = mode.error;
 export const isLive = !mode.preview;
 export const supabase = isLive && !configurationError

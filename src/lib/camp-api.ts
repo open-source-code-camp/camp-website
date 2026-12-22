@@ -32,6 +32,7 @@ const PUBLIC_READS = new Set<keyof ReadResults>([
   'get_project_details',
   'get_leaderboard',
   'get_contributor',
+  'get_cp_arena',
 ]);
 
 export function isPublicRead(name: keyof ReadResults): boolean {
@@ -255,7 +256,7 @@ export async function fetchCampRead<N extends keyof ReadResults>(
   const base = resolveApiBase();
   const publicRead = isPublicRead(name);
   const headers: Record<string, string> = withTestingTokenHeader();
-  if (options.accessToken && (!publicRead || name === 'get_project_details')) {
+  if (options.accessToken && (!publicRead || name === 'get_project_details' || name === 'get_cp_arena')) {
     headers.Authorization = `Bearer ${options.accessToken}`;
   }
   if (!publicRead && options.githubProviderToken) {
@@ -383,3 +384,67 @@ export async function invokeCampWrite(
   return response.json().catch(() => ({}));
 }
 
+
+export interface CpScreenshotUploadResult {
+  url: string;
+  path: string;
+  mime_type: string;
+  bytes: number;
+}
+
+export async function uploadCpScreenshotFile(
+  contentBase64: string,
+  filename: string,
+  accessToken: string,
+  signal?: AbortSignal,
+): Promise<CpScreenshotUploadResult> {
+  if (!accessToken) {
+    throw new CampApiError(401, 'Sign in with GitHub to upload screenshots.', '42501');
+  }
+  const base = resolveApiBase();
+  const response = await fetch(`${base}/camp/upload-cp-screenshot`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      ...withTestingTokenHeader(),
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({
+      content_base64: contentBase64,
+      filename,
+    }),
+    signal,
+  });
+  if (!response.ok) {
+    throw await parseError(response, 'Could not upload screenshot.');
+  }
+  return response.json() as Promise<CpScreenshotUploadResult>;
+}
+
+export async function fetchImportedCpProblem(
+  platform: 'auto' | 'leetcode' | 'codeforces',
+  ref: string,
+  accessToken: string,
+  signal?: AbortSignal,
+) {
+  if (!accessToken) {
+    throw new CampApiError(401, 'Sign in with GitHub to fetch problems.', '42501');
+  }
+  const base = resolveApiBase();
+  const response = await fetch(`${base}/camp/import-cp-problem`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      ...withTestingTokenHeader(),
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({ platform, ref }),
+    signal,
+  });
+  if (!response.ok) {
+    throw await parseError(response, 'Could not fetch problem from LeetCode/Codeforces.');
+  }
+  return response.json() as Promise<import('../types').CpImportedProblem>;
+}

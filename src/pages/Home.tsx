@@ -391,10 +391,11 @@ export function Home() {
         <div className='biome-grid'>
           {data.domains.map((domain, index) => {
             const used = domain.approved_projects || 0;
+            const isCpTrack = domain.id === 'cp-dsa';
             return (
               <Link
                 key={domain.id}
-                to={`/projects?domain=${domain.id}`}
+                to={isCpTrack ? '/cp-dsa' : `/projects?domain=${domain.id}`}
                 className={`biome-card ${domain.id}`}
               >
                 <span className='biome-watermark' aria-hidden='true'>
@@ -420,8 +421,9 @@ export function Home() {
                 </div>
                 <div className='biome-bottom'>
                   <span className='slot-indicator' />
-                  {home.data ? Math.max(0, domain.capacity - used) : '—'} of {domain.capacity}{' '}
-                  project slots available
+                  {isCpTrack
+                    ? 'Coding Arena · Weekly problems & marks'
+                    : `${home.data ? Math.max(0, domain.capacity - used) : '—'} of ${domain.capacity} project slots available`}
                   {(home.data?.domain_mentors || []).some((m) => m.domain_id === domain.id) && (
                     <>
                       {' · '}

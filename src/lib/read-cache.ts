@@ -40,7 +40,7 @@ export function buildReadCacheKey(
   argsKey: string,
   userId?: string,
 ): string {
-  const scope = isPublicRead(name) && name !== 'get_project_details'
+  const scope = isPublicRead(name) && name !== 'get_project_details' && name !== 'get_cp_arena'
     ? 'public'
     : `user:${userId || 'anon'}`;
   return `${scope}:${name}:${argsKey}`;

@@ -684,4 +684,157 @@ describe('camp preview workflows', () => {
     );
     expect(within(adminSectionAgain).queryByText('Round 2 Problem Statement Live')).toBeNull();
   });
+  it('supports CP & DSA Coding Arena problem list, new-tab solve view, private solution + screenshot submission, 3-criteria marking, and standings', async () => {
+    localStorage.setItem('oscc-guide-first-visit-seen', '1');
+    window.history.replaceState({}, '', '/cp-dsa');
+    const firstRender = render(<App />);
+
+    // Guest sees ONLY the problem list (PS titles + Solve links in new tab), not inline statements or Solution studio
+    expect(screen.getByRole('heading', { name: 'CP & DSA Coding Arena.' })).toBeTruthy();
+    expect(screen.getByText('Balanced Segment Windows')).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Solution studio' })).toBeNull();
+    expect(screen.queryByText(/unordered_map<long long, int> freq/)).toBeNull();
+
+    const solveLink = screen.getByRole('link', { name: /Solve W1-A Balanced Segment Windows/i });
+    expect(solveLink.getAttribute('href')).toBe('/cp-dsa/cp-prob-1');
+    expect(solveLink.getAttribute('target')).toBe('_blank');
+
+    // Week-wise filter & search under the tabs filter Problems list accurately
+    fireEvent.click(screen.getByRole('button', { name: 'Week 2' }));
+    expect(screen.queryByText('Balanced Segment Windows')).toBeNull();
+    expect(screen.getByText('Convex Hull Parcel Scheduler')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'All weeks' }));
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search problems' }), {
+      target: { value: 'Relay Graph' },
+    });
+    expect(screen.queryByText('Balanced Segment Windows')).toBeNull();
+    expect(screen.getByText('Minimum Toll Relay Graph')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
+    expect(screen.getByText('Balanced Segment Windows')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('tab', { name: /Standings/ }));
+    const initialStandings = screen.getByRole('table');
+    expect(within(initialStandings).getByRole('link', { name: /pine-plays/ })).toBeTruthy();
+    expect(within(initialStandings).queryByRole('link', { name: /camp-mentor/ })).toBeNull();
+
+    // Open the dedicated solve page (/cp-dsa/cp-prob-1 as opened in a new tab), sign in, and submit solution
+    firstRender.unmount();
+    window.history.replaceState({}, '', '/cp-dsa/cp-prob-1');
+    render(<App />);
+    expect(screen.getByRole('heading', { name: 'Balanced Segment Windows' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Explore preview workspace' }));
+
+    fireEvent.change(screen.getByLabelText('Programming language'), { target: { value: 'python' } });
+    fireEvent.change(screen.getByLabelText('Claimed Time Complexity'), { target: { value: 'O(n)' } });
+    fireEvent.change(screen.getByLabelText('Claimed Space Complexity'), { target: { value: 'O(k)' } });
+    fireEvent.change(screen.getByLabelText('Source code'), {
+      target: { value: 'def solve(arr, k):\n    return 4, 3, 6\nprint(*solve([1,2], 2))' },
+    });
+    fireEvent.change(screen.getByLabelText('Program / sample output'), { target: { value: '4 3 6' } });
+    fireEvent.change(screen.getByLabelText('Approach & additional requirements notes'), {
+      target: { value: 'Sliding window keeping distinct count <= k with edge case tests.' },
+    });
+
+    const fileInput = screen.getByLabelText(/Upload screenshot/i) as HTMLInputElement;
+    const pngFile = new File(['png-binary-content'], 'dryrun.png', { type: 'image/png' });
+    fireEvent.change(fileInput, { target: { files: [pngFile] } });
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Preview screenshot 1' })).toBeTruthy()
+    );
+
+    fireEvent.change(screen.getByLabelText('Google Drive screenshot URL'), {
+      target: { value: 'https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQr/view' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Add Drive link' }));
+    expect(screen.getByRole('button', { name: 'Preview screenshot 2' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Submit solution' }));
+    await waitFor(() =>
+      expect(screen.getByText('Submitted · Awaiting review')).toBeTruthy()
+    );
+
+    // Switch to Mentor view, visit My camp, and jump via CP & DSA Studio button
+    fireEvent.change(screen.getByRole('combobox', { name: 'View as' }), {
+      target: { value: 'mentor' },
+    });
+    fireEvent.click(screen.getByRole('link', { name: 'My camp' }));
+    fireEvent.click(screen.getByRole('link', { name: 'Open CP & DSA Studio' }));
+
+    await waitFor(() =>
+      expect(screen.getByRole('heading', { name: 'Create coding problem' })).toBeTruthy()
+    );
+
+    // Fetch & pre-fill from LeetCode #1, then customize and publish a coding problem
+    fireEvent.change(screen.getByLabelText('Problem # / code / URL'), { target: { value: '1' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Fetch statement' }));
+    await waitFor(() =>
+      expect((screen.getByLabelText('Problem title') as HTMLInputElement).value).toBe('Two Sum')
+    );
+    expect((screen.getByLabelText('Problem code') as HTMLInputElement).value).toBe('LC-1');
+
+    // Publish a new coding problem
+    fireEvent.change(screen.getByLabelText('Week'), { target: { value: '1' } });
+    fireEvent.change(screen.getByLabelText('Problem code'), { target: { value: 'W1-C' } });
+    fireEvent.change(screen.getByLabelText('Difficulty'), { target: { value: 'medium' } });
+    fireEvent.change(screen.getByLabelText('Problem title'), {
+      target: { value: 'Prefix Parity Queries' },
+    });
+    fireEvent.change(screen.getByLabelText('Problem statement'), {
+      target: { value: 'Answer range parity queries over a binary array under updates.' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Publish problem' }));
+    await waitFor(() =>
+      expect(screen.getByText('Prefix Parity Queries')).toBeTruthy()
+    );
+
+    // Open Evaluator tab, filter by Week 1 + search, and grade @you across Time (10), Space (9), Structure (10) = 29/30
+    fireEvent.click(screen.getByRole('tab', { name: /Evaluator/ }));
+    expect(screen.getByRole('heading', { name: /Submission evaluation queue/ })).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('Filter evaluator by week'), {
+      target: { value: '1' },
+    });
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search evaluator submissions' }), {
+      target: { value: 'you' },
+    });
+    expect(screen.getByRole('button', { name: 'Evaluate W1-A for @you' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /@sprout-dev/ })).toBeNull();
+
+    // Open @you's row from the Submission evaluation queue list and grade across Time (10), Space (9), Structure (10) = 29/30
+    fireEvent.click(screen.getByRole('button', { name: 'Evaluate W1-A for @you' }));
+    const reviewDialog = screen.getByRole('dialog');
+
+    fireEvent.change(within(reviewDialog).getByLabelText('Time Complexity (0–10)'), {
+      target: { value: '10' },
+    });
+    fireEvent.change(within(reviewDialog).getByLabelText('Space Complexity (0–10)'), {
+      target: { value: '9' },
+    });
+    fireEvent.change(within(reviewDialog).getByLabelText('Overall Structure (0–10)'), {
+      target: { value: '10' },
+    });
+    fireEvent.change(within(reviewDialog).getByLabelText('Mentor feedback'), {
+      target: { value: 'Optimal O(n) window and clean dry-run proof.' },
+    });
+    fireEvent.click(within(reviewDialog).getByRole('button', { name: 'Save evaluation' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(screen.getByRole('status').textContent).toContain('Saved evaluation (29/30) for @you');
+
+    // Verify Standings tab ranks @you #1 with 29/30 above @pine-plays (26) and excludes mentors
+    fireEvent.click(screen.getByRole('tab', { name: /Standings/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
+    fireEvent.click(screen.getByRole('button', { name: 'All weeks' }));
+    const updatedStandings = screen.getByRole('table');
+    expect(within(updatedStandings).getByRole('link', { name: /you/ })).toBeTruthy();
+    expect(within(updatedStandings).getAllByText('29').length).toBeGreaterThanOrEqual(2);
+    expect(within(updatedStandings).queryByRole('link', { name: /camp-mentor/ })).toBeNull();
+
+    // Verify /leaderboard?domain=cp-dsa shows CP & DSA rubric columns cleanly
+    fireEvent.click(screen.getByRole('link', { name: 'Camp Leaderboard' }));
+    expect(screen.getByRole('columnheader', { name: 'Total Marks' })).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: 'Time' })).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: 'Space' })).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: 'Structure' })).toBeTruthy();
+  });
 });

@@ -14,6 +14,11 @@ import {
   type AnnouncementInput,
   type CampData,
   type CampSettings,
+  type CpGradeInput,
+  type CpImportedProblem,
+  type CpImportPlatform,
+  type CpProblemInput,
+  type CpSubmissionInput,
   type DomainId,
   type InspectedRepoDetails,
   type PortalView,
@@ -26,10 +31,23 @@ import {
   teamSlugForDomain,
 } from '../types';
 import { DEMO_KEY, domains, initialDemo, loadDemo } from '../lib/demo';
-import { fetchCampBootstrap, inspectGitHubRepo, invokeCampWrite } from '../lib/camp-api';
+import {
+  fetchCampBootstrap,
+  fetchImportedCpProblem,
+  inspectGitHubRepo,
+  invokeCampWrite,
+  uploadCpScreenshotFile,
+} from '../lib/camp-api';
 import { invalidateCampCache } from '../lib/read-cache';
-import { configurationError, isLive, supabase } from '../lib/supabase';
-import { parseRepository, safeExternalUrl, slotsUsed } from '../lib/rules';
+import { configurationError, isLive, supabase, supabaseUrl } from '../lib/supabase';
+import {
+  CP_LANGUAGES,
+  MAX_CP_SCREENSHOT_BYTES,
+  normalizeCpScreenshotUrls,
+  parseRepository,
+  safeExternalUrl,
+  slotsUsed,
+} from '../lib/rules';
 import { validateResourceProofInput } from '../lib/resources';
 
 const previewUser: Profile = {
@@ -112,6 +130,12 @@ interface CampContextValue {
   updateSettings: (settings: Partial<CampSettings>) => Promise<void>;
   saveAnnouncement: (input: AnnouncementInput) => Promise<void>;
   deleteAnnouncement: (id: string) => Promise<void>;
+  uploadCpScreenshot: (file: File) => Promise<string>;
+  importCpProblem: (platform: CpImportPlatform, ref: string) => Promise<CpImportedProblem>;
+  saveCpProblem: (input: CpProblemInput) => Promise<void>;
+  deleteCpProblem: (id: string) => Promise<void>;
+  submitCpSolution: (input: CpSubmissionInput) => Promise<void>;
+  gradeCpSubmission: (input: CpGradeInput) => Promise<void>;
 }
 const Context = createContext<CampContextValue | null>(null);
 export function CampProvider({ children }: { children: ReactNode }) {
@@ -876,6 +900,332 @@ export function CampProvider({ children }: { children: ReactNode }) {
     next.announcements = filtered;
     savePreview(next);
   };
+  const requireCpMentorOrAdmin = () => {
+    const actor = requireUser();
+    const allowed = role === 'admin' ||
+      data.mentors.some((m) => m.user_id === actor.id && m.domain_id === 'cp-dsa');
+    if (!allowed) throw new Error('CP & DSA mentor or administrator access required.');
+    return actor;
+  };
+  const uploadCpScreenshot = async (file: File): Promise<string> => {
+    requireUser();
+    if (!file || file.size === 0 || file.size > MAX_CP_SCREENSHOT_BYTES) {
+      throw new Error('Screenshot image must be 3 MB or smaller.');
+    }
+    const mimeOk = ['image/png', 'image/jpeg', 'image/webp'].includes(file.type) ||
+      /\.(png|jpe?g|webp)$/i.test(file.name);
+    if (!mimeOk) {
+      throw new Error('Only PNG, JPEG, or WebP images are supported.');
+    }
+    const dataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('Could not read the selected image file.'));
+      reader.readAsDataURL(file);
+    });
+    if (isLive) {
+      const uploaded = await uploadCpScreenshotFile(
+        dataUrl,
+        file.name,
+        session?.access_token || '',
+      );
+      return uploaded.url;
+    }
+    return dataUrl;
+  };
+  const importCpProblem = async (
+    platform: CpImportPlatform,
+    ref: string,
+  ): Promise<CpImportedProblem> => {
+    requireCpMentorOrAdmin();
+    const cleanRef = ref.trim();
+    if (!cleanRef) {
+      throw new Error('Enter a LeetCode number/slug or Codeforces problem code (e.g. 1 or 4A).');
+    }
+    if (isLive) {
+      return fetchImportedCpProblem(platform, cleanRef, session?.access_token || '');
+    }
+    const isCf = platform === 'codeforces' ||
+      /codeforces\.com/i.test(cleanRef) ||
+      (platform === 'auto' && /^(?:cf[-\s]*)?\d{1,6}\s*[/\-\s]?\s*[a-z]\d?$/i.test(cleanRef));
+    if (isCf) {
+      const m = cleanRef.match(/(\d{1,6})\D*([a-z]\d?)/i);
+      const contest = m?.[1] || '4';
+      const index = (m?.[2] || 'A').toUpperCase();
+      const sourceUrl = `https://codeforces.com/problemset/problem/${contest}/${index}`;
+      return {
+        platform: 'codeforces',
+        problem_code: `CF-${contest}${index}`,
+        title: contest === '4' && index === 'A' ? 'Watermelon' : `Codeforces ${contest}${index}`,
+        difficulty: contest === '4' ? 'easy' : 'medium',
+        statement:
+          `Sample preview import for Codeforces ${contest}${index}. Determine if a weight w can be divided into two positive even integer parts.\n\nSource: ${sourceUrl}`,
+        input_format: 'Single integer w (1 <= w <= 100).',
+        output_format: 'Print YES or NO.',
+        constraints_text: `Codeforces ${contest}${index} · Rating 800 · Tags: brute force, math · Time: 1 second`,
+        sample_input: '8',
+        sample_output: 'YES',
+        source_url: sourceUrl,
+        tags: ['brute force', 'math'],
+        partial: false,
+        warning: '',
+      };
+    }
+    const numMatch = cleanRef.match(/\d+/);
+    const num = numMatch?.[0] || '1';
+    const isTwoSum = num === '1' || /two-sum/i.test(cleanRef);
+    const slug = isTwoSum ? 'two-sum' : cleanRef.toLowerCase().replace(/[^a-z0-9-]+/g, '-');
+    const sourceUrl = `https://leetcode.com/problems/${slug}/`;
+    return {
+      platform: 'leetcode',
+      problem_code: `LC-${num}`,
+      title: isTwoSum ? 'Two Sum' : `LeetCode Problem #${num}`,
+      difficulty: isTwoSum ? 'easy' : 'medium',
+      statement: isTwoSum
+        ? `Given an array of integers nums and an integer target, return indices of the two numbers such that they add up to target.\n\nExample 1:\nInput: nums = [2,7,11,15], target = 9\nOutput: [0,1]\n\nSource: ${sourceUrl}`
+        : `Sample preview statement imported for LeetCode #${num}.\n\nSource: ${sourceUrl}`,
+      input_format: '',
+      output_format: '',
+      constraints_text: '• 2 <= nums.length <= 10^4\n• -10^9 <= nums[i] <= 10^9\n\nTopics: Array, Hash Table',
+      sample_input: 'nums = [2,7,11,15], target = 9',
+      sample_output: '[0,1]',
+      source_url: sourceUrl,
+      tags: ['Array', 'Hash Table'],
+      partial: false,
+      warning: '',
+    };
+  };
+  const saveCpProblem = async (input: CpProblemInput) => {
+    const actor = requireCpMentorOrAdmin();
+    const weekNumber = Number(input.week_number);
+    if (!Number.isInteger(weekNumber) || weekNumber < 1 || weekNumber > 10) {
+      throw new Error('Week number must be a whole number between 1 and 10.');
+    }
+    const cleanCode = input.problem_code.trim().toUpperCase();
+    const cleanTitle = input.title.trim();
+    const cleanStmt = input.statement.trim();
+    if (cleanCode.length < 1 || cleanCode.length > 24) {
+      throw new Error('Problem code must contain 1–24 characters.');
+    }
+    if (cleanTitle.length < 3 || cleanTitle.length > 140) {
+      throw new Error('Problem title must contain 3–140 characters.');
+    }
+    if (!['easy', 'medium', 'hard'].includes(input.difficulty)) {
+      throw new Error('Choose easy, medium, or hard difficulty.');
+    }
+    if (cleanStmt.length < 10 || cleanStmt.length > 12000) {
+      throw new Error('Problem statement must contain 10–12000 characters.');
+    }
+    const deadlineAt = input.deadline_at?.trim()
+      ? new Date(input.deadline_at).toISOString()
+      : null;
+    if (input.deadline_at?.trim() && !Number.isFinite(Date.parse(input.deadline_at))) {
+      throw new Error('Enter a valid deadline timestamp.');
+    }
+    if (isLive) {
+      await api('upsert_cp_problem', {
+        ...(input.id ? { id: input.id } : {}),
+        week_number: weekNumber,
+        problem_code: cleanCode,
+        title: cleanTitle,
+        difficulty: input.difficulty,
+        statement: cleanStmt,
+        input_format: (input.input_format || '').trim(),
+        output_format: (input.output_format || '').trim(),
+        constraints_text: (input.constraints_text || '').trim(),
+        sample_input: input.sample_input || '',
+        sample_output: input.sample_output || '',
+        additional_requirements: (input.additional_requirements || '').trim(),
+        deadline_at: deadlineAt,
+        is_published: input.is_published !== false,
+      });
+      return;
+    }
+    const next = structuredClone(data);
+    next.cp_problems = next.cp_problems || [];
+    if (
+      next.cp_problems.some(
+        (p) =>
+          p.week_number === weekNumber &&
+          p.problem_code.toUpperCase() === cleanCode &&
+          p.id !== input.id,
+      )
+    ) {
+      throw new Error(`Week ${weekNumber} already has a problem labeled ${cleanCode}.`);
+    }
+    const nowIso = new Date().toISOString();
+    const existing = input.id ? next.cp_problems.find((p) => p.id === input.id) : undefined;
+    if (existing) {
+      existing.week_number = weekNumber;
+      existing.problem_code = cleanCode;
+      existing.title = cleanTitle;
+      existing.difficulty = input.difficulty;
+      existing.statement = cleanStmt;
+      existing.input_format = (input.input_format || '').trim();
+      existing.output_format = (input.output_format || '').trim();
+      existing.constraints_text = (input.constraints_text || '').trim();
+      existing.sample_input = input.sample_input || '';
+      existing.sample_output = input.sample_output || '';
+      existing.additional_requirements = (input.additional_requirements || '').trim();
+      existing.deadline_at = deadlineAt;
+      existing.is_published = input.is_published !== false;
+      existing.updated_at = nowIso;
+    } else {
+      next.cp_problems.push({
+        id: crypto.randomUUID(),
+        week_number: weekNumber,
+        problem_code: cleanCode,
+        title: cleanTitle,
+        difficulty: input.difficulty,
+        statement: cleanStmt,
+        input_format: (input.input_format || '').trim(),
+        output_format: (input.output_format || '').trim(),
+        constraints_text: (input.constraints_text || '').trim(),
+        sample_input: input.sample_input || '',
+        sample_output: input.sample_output || '',
+        additional_requirements: (input.additional_requirements || '').trim(),
+        deadline_at: deadlineAt,
+        is_published: input.is_published !== false,
+        created_by: actor.id,
+        created_at: nowIso,
+        updated_at: nowIso,
+      });
+    }
+    if (!next.profiles.some((p) => p.id === actor.id)) next.profiles.push(actor);
+    savePreview(next);
+  };
+  const deleteCpProblem = async (id: string) => {
+    requireCpMentorOrAdmin();
+    if (isLive) {
+      await api('delete_cp_problem', { id });
+      return;
+    }
+    const next = structuredClone(data);
+    const list = next.cp_problems || [];
+    const filtered = list.filter((p) => p.id !== id);
+    if (filtered.length === list.length) throw new Error('Problem not found.');
+    next.cp_problems = filtered;
+    next.cp_submissions = (next.cp_submissions || []).filter((s) => s.problem_id !== id);
+    savePreview(next);
+  };
+  const submitCpSolution = async (input: CpSubmissionInput) => {
+    const actor = requireUser();
+    if (!CP_LANGUAGES.some((item) => item.id === input.language)) {
+      throw new Error('Choose a supported programming language.');
+    }
+    if (input.source_code.trim().length < 5 || input.source_code.length > 30000) {
+      throw new Error('Source code must contain 5–30000 characters.');
+    }
+    const cleanShots = normalizeCpScreenshotUrls(
+      input.screenshot_urls ?? [],
+      supabaseUrl,
+      !isLive,
+    );
+    if (isLive) {
+      await api('submit_cp_solution', {
+        problem_id: input.problem_id,
+        language: input.language,
+        source_code: input.source_code,
+        program_output: input.program_output || '',
+        claimed_time_complexity: (input.claimed_time_complexity || '').trim(),
+        claimed_space_complexity: (input.claimed_space_complexity || '').trim(),
+        approach_notes: (input.approach_notes || '').trim(),
+        screenshot_urls: cleanShots,
+      });
+      return;
+    }
+    const next = structuredClone(data);
+    next.cp_submissions = next.cp_submissions || [];
+    const problem = (next.cp_problems || []).find(
+      (p) => p.id === input.problem_id && p.is_published,
+    );
+    if (!problem) throw new Error('This coding problem is not available for submission.');
+    const existing = next.cp_submissions.find(
+      (s) => s.problem_id === input.problem_id && s.user_id === actor.id,
+    );
+    if (existing?.status === 'evaluated') {
+      throw new Error('This submission has already been evaluated by a mentor.');
+    }
+    const nowIso = new Date().toISOString();
+    if (existing) {
+      existing.language = input.language;
+      existing.source_code = input.source_code;
+      existing.program_output = input.program_output || '';
+      existing.claimed_time_complexity = (input.claimed_time_complexity || '').trim();
+      existing.claimed_space_complexity = (input.claimed_space_complexity || '').trim();
+      existing.approach_notes = (input.approach_notes || '').trim();
+      existing.screenshot_urls = cleanShots;
+      existing.status = 'submitted';
+      existing.updated_at = nowIso;
+    } else {
+      next.cp_submissions.push({
+        id: crypto.randomUUID(),
+        problem_id: input.problem_id,
+        user_id: actor.id,
+        language: input.language,
+        source_code: input.source_code,
+        program_output: input.program_output || '',
+        claimed_time_complexity: (input.claimed_time_complexity || '').trim(),
+        claimed_space_complexity: (input.claimed_space_complexity || '').trim(),
+        approach_notes: (input.approach_notes || '').trim(),
+        screenshot_urls: cleanShots,
+        time_complexity_score: null,
+        space_complexity_score: null,
+        structure_score: null,
+        total_score: 0,
+        mentor_feedback: '',
+        status: 'submitted',
+        evaluated_by: null,
+        evaluated_at: null,
+        created_at: nowIso,
+        updated_at: nowIso,
+      });
+    }
+    if (!next.profiles.some((p) => p.id === actor.id)) next.profiles.push(actor);
+    savePreview(next);
+  };
+  const gradeCpSubmission = async (input: CpGradeInput) => {
+    const actor = requireCpMentorOrAdmin();
+    const checkScore = (val: number, label: string) => {
+      if (!Number.isInteger(val) || val < 0 || val > 10) {
+        throw new Error(`${label} marks must be an integer between 0 and 10.`);
+      }
+      return val;
+    };
+    const t = checkScore(Number(input.time_complexity_score), 'Time complexity');
+    const sp = checkScore(Number(input.space_complexity_score), 'Space complexity');
+    const st = checkScore(Number(input.structure_score), 'Overall structure');
+    const status = input.status || 'evaluated';
+    if (!['evaluated', 'needs_revision'].includes(status)) {
+      throw new Error('Choose evaluated or needs_revision.');
+    }
+    if (isLive) {
+      await api('grade_cp_submission', {
+        submission_id: input.submission_id,
+        time_complexity_score: t,
+        space_complexity_score: sp,
+        structure_score: st,
+        mentor_feedback: (input.mentor_feedback || '').trim(),
+        status,
+      });
+      return;
+    }
+    const next = structuredClone(data);
+    const sub = (next.cp_submissions || []).find((s) => s.id === input.submission_id);
+    if (!sub) throw new Error('Submission not found.');
+    const nowIso = new Date().toISOString();
+    sub.time_complexity_score = t;
+    sub.space_complexity_score = sp;
+    sub.structure_score = st;
+    sub.total_score = t + sp + st;
+    sub.mentor_feedback = (input.mentor_feedback || '').trim();
+    sub.status = status;
+    sub.evaluated_by = actor.id;
+    sub.evaluated_at = nowIso;
+    sub.updated_at = nowIso;
+    if (!next.profiles.some((p) => p.id === actor.id)) next.profiles.push(actor);
+    savePreview(next);
+  };
   const signIn = async () => {
     if (!supabase) return;
     const { error: authError } = await supabase.auth.signInWithOAuth({
@@ -993,6 +1343,12 @@ export function CampProvider({ children }: { children: ReactNode }) {
         updateSettings,
         saveAnnouncement,
         deleteAnnouncement,
+        uploadCpScreenshot,
+        importCpProblem,
+        saveCpProblem,
+        deleteCpProblem,
+        submitCpSolution,
+        gradeCpSubmission,
       }}
     >
       {children}

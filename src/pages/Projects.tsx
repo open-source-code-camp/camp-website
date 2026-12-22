@@ -141,6 +141,21 @@ export function Projects() {
       <p className='result-count'>
         {read.data?.total ?? '—'} projects to explore
       </p>
+      {domain === 'cp-dsa' && (
+        <div className='panel cp-arena-callout-banner'>
+          <div>
+            <h2>CP &amp; DSA runs in the Coding Arena</h2>
+            <p>
+              No GitHub forks or pull requests needed for CP &amp; DSA weekly challenges — submit code,
+              output, and screenshots in-app for Time (10) + Space (10) + Structure (10) mentor
+              evaluation.
+            </p>
+          </div>
+          <Link to='/cp-dsa' className='button primary small-button'>
+            Open CP &amp; DSA Arena
+          </Link>
+        </div>
+      )}
       {openSlots.length > 0 && (
         <section className='panel open-slots-strip' aria-label='Open project slots'>
           <div className='panel-title'>

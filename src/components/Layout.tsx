@@ -72,6 +72,7 @@ export function Layout() {
                 <>
                   <NavLink to='/' end>Spawn point</NavLink>
                   <NavLink to='/projects'>Projects</NavLink>
+                  <NavLink to='/cp-dsa'>CP &amp; DSA</NavLink>
                   <NavLink to='/guide'>Starter quests</NavLink>
                   <NavLink to='/resources'>Resources</NavLink>
                   <NavLink to='/leaderboard'>Leaderboard</NavLink>
@@ -191,6 +192,7 @@ export function Layout() {
           <div className='footer-links'>
             <Link to='/#announcements'>Announcements</Link>
             <Link to='/projects'>Explore projects</Link>
+            <Link to='/cp-dsa'>CP &amp; DSA Arena</Link>
             <Link to='/resources'>Learning resources</Link>
             <Link to='/#schedule'>Schedule &amp; timeline</Link>
             <Link to='/#rewards'>Rewards &amp; Hacksagon</Link>

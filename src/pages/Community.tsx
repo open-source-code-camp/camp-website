@@ -104,9 +104,15 @@ export function Leaderboard() {
         </select>
       </div>
       <p className='sample-note'>
-        {preview ? 'These are illustrative preview contributions. ' : ''}Ranks prioritize total
-        mentor quality score first (0–10 per merged PR), then average quality and merged PR count.
-        Unreviewed PRs start at 0 points until scored by a mentor. Mentors are excluded.
+        {preview ? 'These are illustrative preview contributions. ' : ''}
+        {domain === 'cp-dsa'
+          ? 'CP & DSA standings sum mentor evaluations across Time Complexity (0–10), Space Complexity (0–10), and Overall Structure (0–10) = 30 marks max per problem. Mentors are excluded. '
+          : 'Ranks prioritize total mentor quality score first (0–10 per merged PR), then average quality and merged PR count. Unreviewed PRs start at 0 points until scored by a mentor. Mentors are excluded.'}
+        {domain === 'cp-dsa' && (
+          <>
+            <Link to='/cp-dsa' className='text-link'>Submit solutions in the CP &amp; DSA Arena</Link>.
+          </>
+        )}
       </p>
       {read.error
         ? <ReadError message={read.error} retry={read.reload} />
@@ -117,15 +123,30 @@ export function Leaderboard() {
           <div className='table-wrap panel'>
             <table className='leaderboard-table'>
               <thead>
-                <tr>
-                  <th>Rank</th>
-                  <th>Builder</th>
-                  <th>Quality Score</th>
-                  <th>Avg Quality</th>
-                  <th>Merged PRs</th>
-                  <th>Projects</th>
-                  <th>Camp milestones</th>
-                </tr>
+                {domain === 'cp-dsa'
+                  ? (
+                    <tr>
+                      <th>Rank</th>
+                      <th>Participant</th>
+                      <th>Total Marks</th>
+                      <th>Avg / 30</th>
+                      <th>Time</th>
+                      <th>Space</th>
+                      <th>Structure</th>
+                      <th>Solved</th>
+                    </tr>
+                  )
+                  : (
+                    <tr>
+                      <th>Rank</th>
+                      <th>Builder</th>
+                      <th>Quality Score</th>
+                      <th>Avg Quality</th>
+                      <th>Merged PRs</th>
+                      <th>Projects</th>
+                      <th>Camp milestones</th>
+                    </tr>
+                  )}
               </thead>
               <tbody>
                 {rows.map((row) => (
@@ -141,29 +162,48 @@ export function Leaderboard() {
                         <strong>{row.username}</strong>
                       </Link>
                     </td>
-                    <td>
-                      <strong>{row.quality_score ?? 0}</strong>
-                    </td>
-                    <td>
-                      {typeof row.avg_quality === 'number'
-                        ? `${row.avg_quality}/10`
-                        : <span className='muted'>Pending</span>}
-                    </td>
-                    <td>{row.merged_prs}</td>
-                    <td>{row.projects_count}</td>
-                    <td>
-                      <div className='mini-badges'>
-                        {badgesFor({
-                          ...row,
-                          merged_prs: row.global_merged_prs,
-                          projects_count: row.global_projects_count,
-                        }).filter((b) => b.earned).map((b) => (
-                          <span title={b.name} aria-label={b.name} key={b.name}>
-                            <PixelItem name={b.icon} size={22} />
-                          </span>
-                        ))}
-                      </div>
-                    </td>
+                    {domain === 'cp-dsa'
+                      ? (
+                        <>
+                          <td><strong>{row.quality_score ?? 0}</strong></td>
+                          <td>
+                            {typeof row.avg_quality === 'number'
+                              ? `${row.avg_quality}/30`
+                              : <span className='muted'>Pending</span>}
+                          </td>
+                          <td>{row.time_score ?? 0}</td>
+                          <td>{row.space_score ?? 0}</td>
+                          <td>{row.structure_score ?? 0}</td>
+                          <td>{row.merged_prs}</td>
+                        </>
+                      )
+                      : (
+                        <>
+                          <td>
+                            <strong>{row.quality_score ?? 0}</strong>
+                          </td>
+                          <td>
+                            {typeof row.avg_quality === 'number'
+                              ? `${row.avg_quality}/10`
+                              : <span className='muted'>Pending</span>}
+                          </td>
+                          <td>{row.merged_prs}</td>
+                          <td>{row.projects_count}</td>
+                          <td>
+                            <div className='mini-badges'>
+                              {badgesFor({
+                                ...row,
+                                merged_prs: row.global_merged_prs,
+                                projects_count: row.global_projects_count,
+                              }).filter((b) => b.earned).map((b) => (
+                                <span title={b.name} aria-label={b.name} key={b.name}>
+                                  <PixelItem name={b.icon} size={22} />
+                                </span>
+                              ))}
+                            </div>
+                          </td>
+                        </>
+                      )}
                   </tr>
                 ))}
               </tbody>

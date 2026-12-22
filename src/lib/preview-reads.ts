@@ -176,6 +176,96 @@ export function previewRead<N extends keyof ReadResults>(
       const isMentorProfile = (profileId: string) =>
         data.mentors.some((m) => m.user_id === profileId) ||
         data.roles.some((r) => r.user_id === profileId && r.role === 'mentor');
+      if (args.p_domain === 'cp-dsa') {
+        const cpProblems = data.cp_problems || [];
+        const cpSubmissions = data.cp_submissions || [];
+        const publishedIds = new Set(cpProblems.filter((p) => p.is_published).map((p) => p.id));
+        const grouped = new Map<
+          string,
+          {
+            profile: Profile;
+            solved_count: number;
+            time_score: number;
+            space_score: number;
+            structure_score: number;
+            total_score: number;
+          }
+        >();
+        for (const sub of cpSubmissions) {
+          if (sub.status !== 'evaluated' || !publishedIds.has(sub.problem_id)) continue;
+          const profile = data.profiles.find((p) => p.id === sub.user_id);
+          if (!profile || isMentorProfile(profile.id)) continue;
+          const entry = grouped.get(profile.id) ?? {
+            profile,
+            solved_count: 0,
+            time_score: 0,
+            space_score: 0,
+            structure_score: 0,
+            total_score: 0,
+          };
+          entry.solved_count += 1;
+          entry.time_score += sub.time_complexity_score ?? 0;
+          entry.space_score += sub.space_complexity_score ?? 0;
+          entry.structure_score += sub.structure_score ?? 0;
+          entry.total_score += sub.total_score ?? 0;
+          grouped.set(profile.id, entry);
+        }
+        const sorted = [...grouped.values()].sort(
+          (a, b) =>
+            b.total_score - a.total_score ||
+            b.total_score / Math.max(1, b.solved_count) -
+              a.total_score / Math.max(1, a.solved_count) ||
+            b.solved_count - a.solved_count ||
+            a.profile.username.toLowerCase().localeCompare(b.profile.username.toLowerCase()) ||
+            a.profile.github_id - b.profile.github_id,
+        );
+        const rankKey = (r: (typeof sorted)[number]) =>
+          `${r.total_score}:${Math.round((r.total_score / Math.max(1, r.solved_count)) * 10) / 10}:${r.solved_count}`;
+        const entries = sorted.map((row) => {
+          const p = row.profile;
+          const global = summaryFor(p.github_id, p.username);
+          const avg = row.solved_count > 0
+            ? Math.round((row.total_score / row.solved_count) * 10) / 10
+            : null;
+          return {
+            profile_id: p.id,
+            github_id: p.github_id,
+            username: p.username,
+            display_name: p.display_name,
+            avatar_url: p.avatar_url,
+            merged_prs: row.solved_count,
+            projects_count: row.solved_count,
+            quality_score: row.total_score,
+            scored_prs: row.solved_count,
+            avg_quality: avg,
+            time_score: row.time_score,
+            space_score: row.space_score,
+            structure_score: row.structure_score,
+            rank: sorted.findIndex((other) => rankKey(other) === rankKey(row)) + 1,
+            global_merged_prs: global.merged_prs,
+            global_projects_count: global.projects_count,
+            global_quality_score: global.quality_score ?? 0,
+            global_scored_prs: global.scored_prs ?? 0,
+            global_avg_quality: global.avg_quality ?? null,
+          };
+        });
+        result = {
+          ...paged(
+            entries.filter((e) =>
+              e.username.toLowerCase().includes(String(args.p_search || '').toLowerCase())
+            ),
+          ),
+          stats: {
+            merged_prs: sorted.reduce((sum, r) => sum + r.solved_count, 0),
+            quality_score: sorted.reduce((sum, r) => sum + r.total_score, 0),
+            scored_prs: sorted.reduce((sum, r) => sum + r.solved_count, 0),
+            contributors: sorted.length,
+            projects: publishedIds.size,
+          },
+          sync: emptySync,
+        };
+        break;
+      }
       const ranked = summarize(
         eligible.filter((c) => !args.p_domain || c.domain_id === args.p_domain),
       ).filter((row) => {
@@ -576,6 +666,231 @@ export function previewRead<N extends keyof ReadResults>(
         page,
         page_size: size,
         sync: emptySync,
+      };
+      break;
+    }
+    case 'get_cp_arena': {
+      const weekArg = args.p_week != null && args.p_week !== '' ? Number(args.p_week) : null;
+      const isMentorProfile = (profileId: string) =>
+        data.mentors.some((m) => m.user_id === profileId) ||
+        data.roles.some((r) => r.user_id === profileId && r.role === 'mentor');
+      const isCpMentorOrAdmin = Boolean(
+        user && (
+          role === 'admin' ||
+          data.mentors.some((m) => m.user_id === user.id && m.domain_id === 'cp-dsa')
+        ),
+      );
+      const cpProblems = data.cp_problems || [];
+      const cpSubmissions = data.cp_submissions || [];
+      const problems = cpProblems
+        .filter((p) => (p.is_published || isCpMentorOrAdmin) && (weekArg === null || p.week_number === weekArg))
+        .map((p) => ({
+          ...p,
+          author_username: data.profiles.find((u) => u.id === p.created_by)?.username || '',
+          submission_count: cpSubmissions.filter((s) => s.problem_id === p.id).length,
+          evaluated_count: cpSubmissions.filter((s) => s.problem_id === p.id && s.status === 'evaluated').length,
+        }))
+        .sort((a, b) =>
+          a.week_number - b.week_number ||
+          a.problem_code.localeCompare(b.problem_code) ||
+          a.created_at.localeCompare(b.created_at)
+        );
+      const my_submissions = user
+        ? cpSubmissions
+          .filter((s) => s.user_id === user.id)
+          .sort((a, b) => b.updated_at.localeCompare(a.updated_at) || a.id.localeCompare(b.id))
+        : [];
+      const publishedInScope = new Set(
+        cpProblems
+          .filter((p) => p.is_published && (weekArg === null || p.week_number === weekArg))
+          .map((p) => p.id),
+      );
+      const standingMap = new Map<
+        string,
+        {
+          profile: Profile;
+          solved_count: number;
+          time_score: number;
+          space_score: number;
+          structure_score: number;
+          total_score: number;
+          problem_scores: Record<string, number>;
+        }
+      >();
+      for (const sub of cpSubmissions) {
+        if (sub.status !== 'evaluated' || !publishedInScope.has(sub.problem_id)) continue;
+        const profile = data.profiles.find((p) => p.id === sub.user_id);
+        if (!profile || isMentorProfile(profile.id)) continue;
+        const row = standingMap.get(profile.id) ?? {
+          profile,
+          solved_count: 0,
+          time_score: 0,
+          space_score: 0,
+          structure_score: 0,
+          total_score: 0,
+          problem_scores: {},
+        };
+        row.solved_count += 1;
+        row.time_score += sub.time_complexity_score ?? 0;
+        row.space_score += sub.space_complexity_score ?? 0;
+        row.structure_score += sub.structure_score ?? 0;
+        row.total_score += sub.total_score ?? 0;
+        row.problem_scores[sub.problem_id] = sub.total_score ?? 0;
+        standingMap.set(profile.id, row);
+      }
+      const sortedStandings = [...standingMap.values()].sort(
+        (a, b) =>
+          b.total_score - a.total_score ||
+          b.total_score / Math.max(1, b.solved_count) -
+            a.total_score / Math.max(1, a.solved_count) ||
+          b.solved_count - a.solved_count ||
+          a.profile.username.toLowerCase().localeCompare(b.profile.username.toLowerCase()) ||
+          a.profile.github_id - b.profile.github_id,
+      );
+      const standingKey = (r: (typeof sortedStandings)[number]) =>
+        `${r.total_score}:${Math.round((r.total_score / Math.max(1, r.solved_count)) * 10) / 10}:${r.solved_count}`;
+      const standings = sortedStandings.map((row) => ({
+        profile_id: row.profile.id,
+        github_id: row.profile.github_id,
+        username: row.profile.username,
+        display_name: row.profile.display_name || row.profile.username,
+        avatar_url: row.profile.avatar_url,
+        solved_count: row.solved_count,
+        time_score: row.time_score,
+        space_score: row.space_score,
+        structure_score: row.structure_score,
+        total_score: row.total_score,
+        avg_score: row.solved_count > 0
+          ? Math.round((row.total_score / row.solved_count) * 10) / 10
+          : null,
+        problem_scores: row.problem_scores,
+        rank: sortedStandings.findIndex((o) => standingKey(o) === standingKey(row)) + 1,
+      }));
+      result = {
+        problems,
+        my_submissions,
+        standings,
+        is_cp_mentor: isCpMentorOrAdmin,
+      };
+      break;
+    }
+    case 'get_cp_mentor_queue': {
+      const isMentorProfile = (profileId: string) =>
+        data.mentors.some((m) => m.user_id === profileId) ||
+        data.roles.some((r) => r.user_id === profileId && r.role === 'mentor');
+      const isCpMentorOrAdmin = Boolean(
+        user && (
+          role === 'admin' ||
+          data.mentors.some((m) => m.user_id === user.id && m.domain_id === 'cp-dsa')
+        ),
+      );
+      if (!isCpMentorOrAdmin) {
+        throw new Error('CP & DSA mentor or administrator access required.');
+      }
+      const cpProblems = data.cp_problems || [];
+      const cpSubmissions = data.cp_submissions || [];
+      const problems = cpProblems
+        .map((p) => ({
+          ...p,
+          author_username: data.profiles.find((u) => u.id === p.created_by)?.username || '',
+          submission_count: cpSubmissions.filter((s) => s.problem_id === p.id).length,
+          evaluated_count: cpSubmissions.filter((s) => s.problem_id === p.id && s.status === 'evaluated').length,
+        }))
+        .sort((a, b) =>
+          a.week_number - b.week_number ||
+          a.problem_code.localeCompare(b.problem_code) ||
+          a.created_at.localeCompare(b.created_at)
+        );
+      const statusOrder = (status: string) =>
+        status === 'submitted' ? 0 : status === 'needs_revision' ? 1 : 2;
+      const submissions = cpSubmissions
+        .map((s) => {
+          const prob = cpProblems.find((p) => p.id === s.problem_id);
+          const author = data.profiles.find((u) => u.id === s.user_id);
+          if (!prob || !author) return null;
+          return {
+            ...s,
+            username: author.username,
+            display_name: author.display_name || author.username,
+            avatar_url: author.avatar_url,
+            week_number: prob.week_number,
+            problem_code: prob.problem_code,
+            problem_title: prob.title,
+            evaluated_by_username: data.profiles.find((eu) => eu.id === s.evaluated_by)?.username || '',
+          };
+        })
+        .filter((item): item is NonNullable<typeof item> => item !== null)
+        .sort((a, b) =>
+          statusOrder(a.status) - statusOrder(b.status) ||
+          b.updated_at.localeCompare(a.updated_at) ||
+          a.id.localeCompare(b.id)
+        );
+      const publishedIds = new Set(cpProblems.filter((p) => p.is_published).map((p) => p.id));
+      const standingMap = new Map<
+        string,
+        {
+          profile: Profile;
+          solved_count: number;
+          time_score: number;
+          space_score: number;
+          structure_score: number;
+          total_score: number;
+          problem_scores: Record<string, number>;
+        }
+      >();
+      for (const sub of cpSubmissions) {
+        if (sub.status !== 'evaluated' || !publishedIds.has(sub.problem_id)) continue;
+        const profile = data.profiles.find((p) => p.id === sub.user_id);
+        if (!profile || isMentorProfile(profile.id)) continue;
+        const row = standingMap.get(profile.id) ?? {
+          profile,
+          solved_count: 0,
+          time_score: 0,
+          space_score: 0,
+          structure_score: 0,
+          total_score: 0,
+          problem_scores: {},
+        };
+        row.solved_count += 1;
+        row.time_score += sub.time_complexity_score ?? 0;
+        row.space_score += sub.space_complexity_score ?? 0;
+        row.structure_score += sub.structure_score ?? 0;
+        row.total_score += sub.total_score ?? 0;
+        row.problem_scores[sub.problem_id] = sub.total_score ?? 0;
+        standingMap.set(profile.id, row);
+      }
+      const sortedStandings = [...standingMap.values()].sort(
+        (a, b) =>
+          b.total_score - a.total_score ||
+          b.total_score / Math.max(1, b.solved_count) -
+            a.total_score / Math.max(1, a.solved_count) ||
+          b.solved_count - a.solved_count ||
+          a.profile.username.toLowerCase().localeCompare(b.profile.username.toLowerCase()) ||
+          a.profile.github_id - b.profile.github_id,
+      );
+      const standingKey = (r: (typeof sortedStandings)[number]) =>
+        `${r.total_score}:${Math.round((r.total_score / Math.max(1, r.solved_count)) * 10) / 10}:${r.solved_count}`;
+      const standings = sortedStandings.map((row) => ({
+        profile_id: row.profile.id,
+        github_id: row.profile.github_id,
+        username: row.profile.username,
+        display_name: row.profile.display_name || row.profile.username,
+        avatar_url: row.profile.avatar_url,
+        solved_count: row.solved_count,
+        time_score: row.time_score,
+        space_score: row.space_score,
+        structure_score: row.structure_score,
+        total_score: row.total_score,
+        avg_score: row.solved_count > 0
+          ? Math.round((row.total_score / row.solved_count) * 10) / 10
+          : null,
+        problem_scores: row.problem_scores,
+        rank: sortedStandings.findIndex((o) => standingKey(o) === standingKey(row)) + 1,
+      }));
+      result = {
+        problems,
+        submissions,
+        standings,
       };
       break;
     }

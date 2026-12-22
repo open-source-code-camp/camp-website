@@ -316,6 +316,8 @@ export interface CampData {
   slots?: DomainSlot[];
   resource_progress?: ResourceProgress[];
   announcements?: Announcement[];
+  cp_problems?: CpProblem[];
+  cp_submissions?: CpSubmission[];
   settings: CampSettings;
 }
 export interface ProposalInput {
@@ -405,6 +407,9 @@ export interface LeaderboardEntry extends ContributionSummary {
   global_quality_score?: number;
   global_scored_prs?: number;
   global_avg_quality?: number | null;
+  time_score?: number;
+  space_score?: number;
+  structure_score?: number;
 }
 export interface LeaderboardResult extends PageResult<LeaderboardEntry> {
   stats: {
@@ -547,6 +552,160 @@ export interface AdminResult {
   page_size: number;
   sync: SyncHealth;
 }
+export type CpLanguage =
+  | 'cpp'
+  | 'c'
+  | 'python'
+  | 'java'
+  | 'javascript'
+  | 'typescript'
+  | 'go'
+  | 'rust';
+
+export type CpDifficulty = 'easy' | 'medium' | 'hard';
+export type CpSubmissionStatus = 'submitted' | 'evaluated' | 'needs_revision';
+
+export interface CpProblem {
+  id: string;
+  week_number: number;
+  problem_code: string;
+  title: string;
+  difficulty: CpDifficulty;
+  statement: string;
+  input_format: string;
+  output_format: string;
+  constraints_text: string;
+  sample_input: string;
+  sample_output: string;
+  additional_requirements: string;
+  deadline_at: string | null;
+  is_published: boolean;
+  created_by?: string | null;
+  author_username?: string;
+  submission_count?: number;
+  evaluated_count?: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CpSubmission {
+  id: string;
+  problem_id: string;
+  user_id: string;
+  language: CpLanguage;
+  source_code: string;
+  program_output: string;
+  claimed_time_complexity: string;
+  claimed_space_complexity: string;
+  approach_notes: string;
+  screenshot_urls: string[];
+  time_complexity_score: number | null;
+  space_complexity_score: number | null;
+  structure_score: number | null;
+  total_score: number;
+  mentor_feedback: string;
+  status: CpSubmissionStatus;
+  evaluated_by?: string | null;
+  evaluated_at?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CpStandingRow {
+  profile_id: string;
+  github_id: number;
+  username: string;
+  display_name: string;
+  avatar_url: string;
+  solved_count: number;
+  time_score: number;
+  space_score: number;
+  structure_score: number;
+  total_score: number;
+  avg_score: number | null;
+  problem_scores: Record<string, number>;
+  rank: number;
+}
+
+export interface CpArenaResult {
+  problems: CpProblem[];
+  my_submissions: CpSubmission[];
+  standings: CpStandingRow[];
+  is_cp_mentor: boolean;
+}
+
+export interface CpMentorSubmission extends CpSubmission {
+  username: string;
+  display_name: string;
+  avatar_url: string;
+  week_number: number;
+  problem_code: string;
+  problem_title: string;
+  evaluated_by_username?: string;
+}
+
+export interface CpMentorQueueResult {
+  problems: CpProblem[];
+  submissions: CpMentorSubmission[];
+  standings: CpStandingRow[];
+}
+
+export interface CpProblemInput {
+  id?: string | null;
+  week_number: number;
+  problem_code: string;
+  title: string;
+  difficulty: CpDifficulty;
+  statement: string;
+  input_format?: string;
+  output_format?: string;
+  constraints_text?: string;
+  sample_input?: string;
+  sample_output?: string;
+  additional_requirements?: string;
+  deadline_at?: string | null;
+  is_published?: boolean;
+}
+
+export interface CpSubmissionInput {
+  problem_id: string;
+  language: CpLanguage;
+  source_code: string;
+  program_output?: string;
+  claimed_time_complexity?: string;
+  claimed_space_complexity?: string;
+  approach_notes?: string;
+  screenshot_urls?: string[];
+}
+
+export interface CpGradeInput {
+  submission_id: string;
+  time_complexity_score: number;
+  space_complexity_score: number;
+  structure_score: number;
+  mentor_feedback?: string;
+  status?: 'evaluated' | 'needs_revision';
+}
+
+export type CpImportPlatform = 'auto' | 'leetcode' | 'codeforces';
+
+export interface CpImportedProblem {
+  platform: 'leetcode' | 'codeforces';
+  problem_code: string;
+  title: string;
+  difficulty: CpDifficulty;
+  statement: string;
+  input_format: string;
+  output_format: string;
+  constraints_text: string;
+  sample_input: string;
+  sample_output: string;
+  source_url: string;
+  tags: string[];
+  partial: boolean;
+  warning: string;
+}
+
 export interface ReadResults {
   get_home_summary: HomeSummary;
   list_projects: PageResult<Project>;
@@ -556,4 +715,6 @@ export interface ReadResults {
   get_my_dashboard: DashboardResult;
   list_review_proposals: ReviewResult;
   get_admin_overview: AdminResult;
+  get_cp_arena: CpArenaResult;
+  get_cp_mentor_queue: CpMentorQueueResult;
 }

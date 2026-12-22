@@ -9,6 +9,7 @@ import { ProjectDetails, Projects } from './pages/Projects';
 import { Contributor, Leaderboard } from './pages/Community';
 import { Guide } from './pages/Guide';
 import { Resources } from './pages/Resources';
+import { CpArena, CpProblemPage } from './pages/CpArena';
 import { Admin, Dashboard, Review } from './pages/Workspace';
 import { AuthCallback } from './pages/Auth';
 import { Diagnostics } from './pages/Diagnostics';
@@ -283,6 +284,8 @@ export default function App() {
               <Route index element={<Home />} />
               <Route path='projects' element={<Projects />} />
               <Route path='projects/:id' element={<ProjectDetails />} />
+              <Route path='cp-dsa' element={<CpArena />} />
+              <Route path='cp-dsa/:problemId' element={<CpProblemPage />} />
               <Route path='guide' element={<Guide />} />
               <Route path='resources' element={<Resources />} />
               <Route path='leaderboard' element={<Leaderboard />} />
