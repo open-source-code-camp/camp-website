@@ -26,6 +26,7 @@ import {
   teamSlugForDomain,
 } from './github-org.mjs';
 import { isGenericCommitTitle } from './auto-label.mjs';
+import { CP_LANGUAGE_IDS, normalizeCpScreenshotUrls } from './cp-arena.mjs';
 import { validateResourceProofInput } from './resource-proof.mjs';
 import { parseRepository, safeExternalUrl } from './validation.mjs';
 
@@ -36,7 +37,7 @@ export class WriteHttpError extends Error {
   }
 }
 
-const MAX_WRITE_BODY_BYTES = 20_000;
+const MAX_WRITE_BODY_BYTES = 64_000;
 
 function text(value, name, min, max) {
   if (typeof value !== 'string' || value.trim().length < min || value.trim().length > max) {
@@ -609,29 +610,33 @@ export async function removeMentorGitHubAccess({
   }
 }
 
-export async function handleCampWrite({
+function optionalText(value, name, max) {
+  if (value === undefined || value === null) return '';
+  if (typeof value !== 'string') {
+    throw new WriteHttpError(400, `${name} must be text.`);
+  }
+  if (value.length > max) {
+    throw new WriteHttpError(400, `${name} must be ${max} characters or fewer.`);
+  }
+  return value;
+}
+
+function cpScore(value, name) {
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 0 || n > 10) {
+    throw new WriteHttpError(400, `${name} marks must be a whole number between 0 and 10.`);
+  }
+  return n;
+}
+
+export async function authenticateCampActor({
   config,
   bearer,
-  rawBody,
+  service,
   fetchImpl = globalThis.fetch,
   signal,
 }) {
   if (!bearer) throw new WriteHttpError(401, 'Sign in with GitHub to continue.');
-  const service = createServiceClient(config, fetchImpl, signal);
-  if (rawBody.length > MAX_WRITE_BODY_BYTES) {
-    throw new WriteHttpError(413, 'This request is too large.');
-  }
-
-  let body;
-  try {
-    body = JSON.parse(rawBody);
-  } catch {
-    throw new WriteHttpError(400, 'Send a valid JSON request.');
-  }
-  if (!body || typeof body !== 'object' || Array.isArray(body)) {
-    throw new WriteHttpError(400, 'Send a valid camp operation.');
-  }
-
   const authRes = await fetchImpl(`${config.url}/auth/v1/user`, {
     method: 'GET',
     headers: {
@@ -669,6 +674,39 @@ export async function handleCampWrite({
   }
 
   await service.rpc('check_api_rate_limit', { p_actor: actor });
+  return { actor, profile, githubId };
+}
+
+export async function handleCampWrite({
+  config,
+  bearer,
+  rawBody,
+  fetchImpl = globalThis.fetch,
+  signal,
+}) {
+  if (!bearer) throw new WriteHttpError(401, 'Sign in with GitHub to continue.');
+  const service = createServiceClient(config, fetchImpl, signal);
+  if (rawBody.length > MAX_WRITE_BODY_BYTES) {
+    throw new WriteHttpError(413, 'This request is too large.');
+  }
+
+  let body;
+  try {
+    body = JSON.parse(rawBody);
+  } catch {
+    throw new WriteHttpError(400, 'Send a valid JSON request.');
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    throw new WriteHttpError(400, 'Send a valid camp operation.');
+  }
+
+  const { actor, githubId } = await authenticateCampActor({
+    config,
+    bearer,
+    service,
+    fetchImpl,
+    signal,
+  });
 
   const githubToken = config.githubOrgToken || config.githubReadToken;
 
@@ -1270,6 +1308,122 @@ export async function handleCampWrite({
         p_id: uuid(body.id),
       });
       return { success: true };
+    }
+    case 'upsert_cp_problem': {
+      const id = body.id ? uuid(body.id) : null;
+      const weekNumber = Number(body.week_number);
+      if (!Number.isInteger(weekNumber) || weekNumber < 1 || weekNumber > 10) {
+        throw new WriteHttpError(400, 'Week number must be a whole number between 1 and 10.');
+      }
+      const problemCode = text(body.problem_code, 'Problem code', 1, 24).toUpperCase();
+      const title = text(body.title, 'Problem title', 3, 140);
+      const difficulty = String(body.difficulty || 'medium').trim().toLowerCase();
+      if (!['easy', 'medium', 'hard'].includes(difficulty)) {
+        throw new WriteHttpError(400, 'Choose easy, medium, or hard difficulty.');
+      }
+      const statement = text(body.statement, 'Problem statement', 10, 12000);
+      let deadlineAt = null;
+      if (body.deadline_at) {
+        if (typeof body.deadline_at !== 'string' || !Number.isFinite(Date.parse(body.deadline_at))) {
+          throw new WriteHttpError(400, 'Enter a valid deadline timestamp.');
+        }
+        deadlineAt = new Date(body.deadline_at).toISOString();
+      }
+      const problem = await service.rpc('upsert_cp_problem', {
+        p_actor: actor,
+        p_id: id,
+        p_week_number: weekNumber,
+        p_problem_code: problemCode,
+        p_title: title,
+        p_difficulty: difficulty,
+        p_statement: statement,
+        p_input_format: optionalText(body.input_format, 'Input format', 3000).trim(),
+        p_output_format: optionalText(body.output_format, 'Output format', 3000).trim(),
+        p_constraints_text: optionalText(body.constraints_text, 'Constraints', 2000).trim(),
+        p_sample_input: optionalText(body.sample_input, 'Sample input', 4000),
+        p_sample_output: optionalText(body.sample_output, 'Sample output', 4000),
+        p_additional_requirements: optionalText(
+          body.additional_requirements,
+          'Additional requirements',
+          3000,
+        ).trim(),
+        p_deadline_at: deadlineAt,
+        p_is_published: body.is_published !== false,
+      });
+      return { success: true, problem };
+    }
+    case 'delete_cp_problem': {
+      await service.rpc('delete_cp_problem', {
+        p_actor: actor,
+        p_id: uuid(body.id),
+      });
+      return { success: true };
+    }
+    case 'submit_cp_solution': {
+      const problemId = uuid(body.problem_id);
+      const language = String(body.language || '').trim().toLowerCase();
+      if (!CP_LANGUAGE_IDS.has(language)) {
+        throw new WriteHttpError(400, 'Choose a supported programming language.');
+      }
+      if (
+        typeof body.source_code !== 'string' ||
+        body.source_code.trim().length < 5 ||
+        body.source_code.length > 30000
+      ) {
+        throw new WriteHttpError(400, 'Source code must contain 5–30000 characters.');
+      }
+      let screenshotUrls = [];
+      try {
+        screenshotUrls = normalizeCpScreenshotUrls(body.screenshot_urls ?? [], config.url, false);
+      } catch (err) {
+        throw new WriteHttpError(
+          400,
+          err instanceof Error ? err.message : 'Check your attached screenshots.',
+        );
+      }
+      const submission = await service.rpc('submit_cp_solution', {
+        p_actor: actor,
+        p_problem_id: problemId,
+        p_language: language,
+        p_source_code: body.source_code,
+        p_program_output: optionalText(body.program_output, 'Program output', 10000),
+        p_claimed_time_complexity: text(
+          body.claimed_time_complexity ?? '',
+          'Time complexity',
+          0,
+          120,
+        ),
+        p_claimed_space_complexity: text(
+          body.claimed_space_complexity ?? '',
+          'Space complexity',
+          0,
+          120,
+        ),
+        p_approach_notes: optionalText(body.approach_notes, 'Approach notes', 4000).trim(),
+        p_screenshot_urls: screenshotUrls,
+      });
+      return { success: true, submission };
+    }
+    case 'grade_cp_submission': {
+      const submissionId = uuid(body.submission_id);
+      const timeScore = cpScore(body.time_complexity_score, 'Time complexity');
+      const spaceScore = cpScore(body.space_complexity_score, 'Space complexity');
+      const structureScore = cpScore(body.structure_score, 'Overall structure');
+      const status = String(body.status || 'evaluated').trim().toLowerCase();
+      if (!['evaluated', 'needs_revision'].includes(status)) {
+        throw new WriteHttpError(400, 'Choose evaluated or needs_revision.');
+      }
+      const feedback = optionalText(body.mentor_feedback ?? '', 'Mentor feedback', 2000).trim();
+      const submission = await service.rpc('grade_cp_submission', {
+        p_actor: actor,
+        p_submission_id: submissionId,
+        p_time_score: timeScore,
+        p_space_score: spaceScore,
+        p_structure_score: structureScore,
+        p_feedback: feedback,
+        p_status: status,
+      });
+      return { success: true, submission };
     }
     default:
       throw new WriteHttpError(400, 'Unknown camp operation.');

@@ -2822,3 +2822,423 @@ test('save_announcement and delete_announcement validate inputs, invoke RPCs, an
   assert.equal(rpcCalls[1].body.p_id, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1');
 });
 
+
+test('CP & DSA Arena handles screenshot upload, problem CRUD, private reads, solution submission, and 3-criteria marking', async () => {
+  const rpcCalls = [];
+  let storageUploadCalled = false;
+  let arenaReads = 0;
+
+  const handler = createCampHandler({
+    env: {
+      SUPABASE_URL: 'https://proj.supabase.co',
+      SUPABASE_ANON_KEY: 'anon',
+      SUPABASE_SERVICE_ROLE_KEY: 'service',
+      TESTING_STAGE: 'false',
+    },
+    fetchImpl: async (url, init = {}) => {
+      if (url === 'https://proj.supabase.co/auth/v1/user') {
+        const auth = init.headers?.Authorization || init.headers?.authorization || '';
+        const uid = auth === 'Bearer jwt-mentor' ? 'mentor-1' : 'student-1';
+        return new Response(
+          JSON.stringify({ id: uid, identities: [{ provider: 'github', identity_data: { sub: '2002' } }] }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/rest/v1/profiles?select=github_id,username')) {
+        return new Response(JSON.stringify([{ github_id: 2002, username: 'coder' }]), { status: 200 });
+      }
+      if (url.endsWith('/rest/v1/rpc/check_api_rate_limit')) {
+        return new Response('null', { status: 200 });
+      }
+      if (url.startsWith('https://proj.supabase.co/storage/v1/object/cp-dsa-screenshots/')) {
+        storageUploadCalled = true;
+        return new Response(JSON.stringify({ Key: 'ok' }), { status: 200 });
+      }
+      if (url.endsWith('/rest/v1/rpc/get_cp_arena')) {
+        arenaReads += 1;
+        const auth = init.headers?.Authorization || '';
+        return new Response(
+          JSON.stringify({
+            problems: [],
+            my_submissions: auth === 'Bearer jwt-student' ? [{ id: 'sub-own' }] : [],
+            standings: [],
+            is_cp_mentor: false,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/rest/v1/rpc/get_cp_mentor_queue')) {
+        return new Response(
+          JSON.stringify({ problems: [], submissions: [], standings: [] }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/rest/v1/rpc/upsert_cp_problem')) {
+        const body = JSON.parse(String(init.body || '{}'));
+        rpcCalls.push({ rpc: 'upsert_cp_problem', body });
+        return new Response(
+          JSON.stringify({ id: '11111111-1111-4111-8111-111111111111', problem_code: body.p_problem_code }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/rest/v1/rpc/submit_cp_solution')) {
+        const body = JSON.parse(String(init.body || '{}'));
+        rpcCalls.push({ rpc: 'submit_cp_solution', body });
+        return new Response(
+          JSON.stringify({ id: '22222222-2222-4222-8222-222222222222', status: 'submitted' }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/rest/v1/rpc/grade_cp_submission')) {
+        const body = JSON.parse(String(init.body || '{}'));
+        rpcCalls.push({ rpc: 'grade_cp_submission', body });
+        return new Response(
+          JSON.stringify({
+            id: body.p_submission_id,
+            total_score: body.p_time_score + body.p_space_score + body.p_structure_score,
+            status: body.p_status,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/rest/v1/rpc/delete_cp_problem')) {
+        const body = JSON.parse(String(init.body || '{}'));
+        rpcCalls.push({ rpc: 'delete_cp_problem', body });
+        return new Response('true', { status: 200 });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    },
+  });
+
+  // 1. Authenticated get_cp_arena bypasses public cache so my_submissions never leak across callers
+  const anonArenaRes = await handler(
+    new Request('https://camp.example/api/camp/read/get_cp_arena?args=%7B%7D'),
+  );
+  assert.equal(anonArenaRes.status, 200);
+  const anonArena = await anonArenaRes.json();
+  assert.deepEqual(anonArena.my_submissions, []);
+
+  const authArenaRes = await handler(
+    new Request('https://camp.example/api/camp/read/get_cp_arena?args=%7B%7D', {
+      headers: { Authorization: 'Bearer jwt-student' },
+    }),
+  );
+  assert.equal(authArenaRes.status, 200);
+  const authArena = await authArenaRes.json();
+  assert.equal(authArena.my_submissions.length, 1);
+  assert.equal(arenaReads, 2);
+
+  // Mentor queue requires Bearer token and returns 200 when authenticated
+  const unauthQueueRes = await handler(
+    new Request('https://camp.example/api/camp/read/get_cp_mentor_queue?args=%7B%7D'),
+  );
+  assert.equal(unauthQueueRes.status, 401);
+  const authQueueRes = await handler(
+    new Request('https://camp.example/api/camp/read/get_cp_mentor_queue?args=%7B%7D', {
+      headers: { Authorization: 'Bearer jwt-mentor' },
+    }),
+  );
+  assert.equal(authQueueRes.status, 200);
+
+  // 2. Rejects non-image upload and accepts real PNG magic-byte upload
+  const badUploadRes = await handler(
+    new Request('https://camp.example/api/camp/upload-cp-screenshot', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt-student', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        content_base64: Buffer.from('not-a-real-image-bytes').toString('base64'),
+        filename: 'fake.png',
+      }),
+    }),
+  );
+  assert.equal(badUploadRes.status, 400);
+
+  const pngBytes = Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+  ]);
+  const goodUploadRes = await handler(
+    new Request('https://camp.example/api/camp/upload-cp-screenshot', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt-student', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        content_base64: `data:image/png;base64,${pngBytes.toString('base64')}`,
+        filename: 'proof.png',
+      }),
+    }),
+  );
+  assert.equal(goodUploadRes.status, 200);
+  const uploaded = await goodUploadRes.json();
+  assert.equal(storageUploadCalled, true);
+  assert.match(uploaded.url, /^https:\/\/proj\.supabase\.co\/storage\/v1\/object\/public\/cp-dsa-screenshots\/student-1\//);
+
+  // 3. Rejects arbitrary third-party screenshot URL on submit
+  const badShotSubmitRes = await handler(
+    new Request('https://camp.example/api/camp/write', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt-student', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'submit_cp_solution',
+        problem_id: '11111111-1111-4111-8111-111111111111',
+        language: 'cpp',
+        source_code: 'int main(){return 0;}',
+        screenshot_urls: ['https://evil.example.com/pic.png'],
+      }),
+    }),
+  );
+  assert.equal(badShotSubmitRes.status, 400);
+
+  // 4. Accepts uploaded Supabase screenshot + Drive URL
+  const goodSubmitRes = await handler(
+    new Request('https://camp.example/api/camp/write', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt-student', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'submit_cp_solution',
+        problem_id: '11111111-1111-4111-8111-111111111111',
+        language: 'python',
+        source_code: 'print(42)',
+        program_output: '42',
+        claimed_time_complexity: 'O(1)',
+        claimed_space_complexity: 'O(1)',
+        screenshot_urls: [
+          uploaded.url,
+          'https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQr/view',
+        ],
+      }),
+    }),
+  );
+  assert.equal(goodSubmitRes.status, 200);
+  assert.equal(rpcCalls[0].rpc, 'submit_cp_solution');
+  assert.equal(rpcCalls[0].body.p_screenshot_urls.length, 2);
+
+  // 5. Rejects out-of-range criterion score (11) and persists valid 3-criteria evaluation
+  const badGradeRes = await handler(
+    new Request('https://camp.example/api/camp/write', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt-mentor', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'grade_cp_submission',
+        submission_id: '22222222-2222-4222-8222-222222222222',
+        time_complexity_score: 11,
+        space_complexity_score: 8,
+        structure_score: 9,
+      }),
+    }),
+  );
+  assert.equal(badGradeRes.status, 400);
+
+  const goodGradeRes = await handler(
+    new Request('https://camp.example/api/camp/write', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt-mentor', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'grade_cp_submission',
+        submission_id: '22222222-2222-4222-8222-222222222222',
+        time_complexity_score: 10,
+        space_complexity_score: 8,
+        structure_score: 9,
+        mentor_feedback: 'Optimal sliding window and well-factored code.',
+        status: 'evaluated',
+      }),
+    }),
+  );
+  assert.equal(goodGradeRes.status, 200);
+  const gradeData = await goodGradeRes.json();
+  assert.equal(gradeData.submission.total_score, 27);
+  assert.equal(rpcCalls[1].rpc, 'grade_cp_submission');
+  assert.equal(rpcCalls[1].body.p_actor, 'mentor-1');
+
+  // 6. Problem upsert & delete pass expected RPC args
+  const upsertRes = await handler(
+    new Request('https://camp.example/api/camp/write', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt-mentor', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'upsert_cp_problem',
+        week_number: 2,
+        problem_code: 'W2-B',
+        title: 'Tree Diameter DP',
+        difficulty: 'medium',
+        statement: 'Given a tree of n vertices, compute its diameter in linear time.',
+      }),
+    }),
+  );
+  assert.equal(upsertRes.status, 200);
+  assert.equal(rpcCalls[2].rpc, 'upsert_cp_problem');
+  assert.equal(rpcCalls[2].body.p_problem_code, 'W2-B');
+
+  const delRes = await handler(
+    new Request('https://camp.example/api/camp/write', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt-mentor', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'delete_cp_problem',
+        id: '11111111-1111-4111-8111-111111111111',
+      }),
+    }),
+  );
+  assert.equal(delRes.status, 200);
+  assert.equal(rpcCalls[3].rpc, 'delete_cp_problem');
+});
+
+test('import-cp-problem enforces mentor/admin auth, parses LeetCode by number, parses Codeforces HTML 200, and falls back gracefully on Cloudflare 403', async () => {
+  let activeRole = 'student';
+  let cfHtmlStatus = 200;
+
+  const handler = createCampHandler({
+    env: {
+      SUPABASE_URL: 'https://proj.supabase.co',
+      SUPABASE_ANON_KEY: 'anon',
+      SUPABASE_SERVICE_ROLE_KEY: 'service',
+      TESTING_STAGE: 'false',
+    },
+    fetchImpl: async (input) => {
+      const url = String(input);
+      if (url === 'https://proj.supabase.co/auth/v1/user') {
+        return new Response(
+          JSON.stringify({
+            id: activeRole === 'mentor' ? 'mentor-cp-1' : 'student-1',
+            identities: [{ provider: 'github', identity_data: { sub: '2002' } }],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/rest/v1/profiles?select=github_id,username')) {
+        return new Response(JSON.stringify([{ github_id: 2002, username: 'coder' }]), { status: 200 });
+      }
+      if (url.endsWith('/rest/v1/rpc/check_api_rate_limit')) {
+        return new Response('null', { status: 200 });
+      }
+      if (url.includes('/rest/v1/user_roles?')) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url.includes('/rest/v1/domain_mentors?')) {
+        return new Response(
+          JSON.stringify(activeRole === 'mentor' ? [{ domain_id: 'cp-dsa' }] : []),
+          { status: 200 },
+        );
+      }
+      if (url === 'https://leetcode.com/graphql') {
+        return new Response(
+          JSON.stringify({
+            data: {
+              questionList: {
+                data: [{ questionFrontendId: '1', titleSlug: 'two-sum' }],
+              },
+              question: {
+                questionFrontendId: '1',
+                title: 'Two Sum',
+                titleSlug: 'two-sum',
+                difficulty: 'Easy',
+                isPaidOnly: false,
+                content:
+                  '<p>Given integers <code>nums</code> and <code>target</code>, return indices.</p><p><strong>Example 1:</strong></p><pre><strong>Input:</strong> nums = [2,7,11,15], target = 9\n<strong>Output:</strong> [0,1]\n</pre><p><strong>Constraints:</strong></p><ul><li><code>2 &lt;= nums.length &lt;= 10<sup>4</sup></code></li></ul>',
+                sampleTestCase: '[2,7,11,15]\n9',
+                topicTags: [{ name: 'Array' }, { name: 'Hash Table' }],
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === 'https://codeforces.com/api/problemset.problems') {
+        return new Response(
+          JSON.stringify({
+            status: 'OK',
+            result: {
+              problems: [
+                { contestId: 4, index: 'A', name: 'Watermelon', rating: 800, tags: ['brute force', 'math'] },
+                { contestId: 1999, index: 'A', name: 'A+B Again?', rating: 800, tags: ['implementation', 'math'] },
+              ],
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.startsWith('https://codeforces.com/problemset/problem/')) {
+        if (cfHtmlStatus === 403) {
+          return new Response('<html><title>Just a moment...</title></html>', {
+            status: 403,
+            headers: { 'cf-mitigated': 'challenge' },
+          });
+        }
+        return new Response(
+          `<div class="problem-statement">
+            <div class="header"><div class="title">A. Watermelon</div><div class="time-limit"><div class="property-title">time limit per test</div>1 second</div><div class="memory-limit"><div class="property-title">memory limit per test</div>64 megabytes</div></div>
+            <div><p>Divide weight <code>w</code> into two positive even parts.</p></div>
+            <div class="input-specification"><div class="section-title">Input</div><p>Single integer w.</p></div>
+            <div class="output-specification"><div class="section-title">Output</div><p>Print YES or NO.</p></div>
+            <div class="sample-tests"><div class="sample-test"><div class="input"><div class="title">Input</div><pre>8</pre></div><div class="output"><div class="title">Output</div><pre>YES</pre></div></div></div>
+          </div>`,
+          { status: 200 },
+        );
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    },
+  });
+
+  // Non-mentor participant rejected with 403
+  const forbiddenRes = await handler(
+    new Request('https://camp.example/api/camp/import-cp-problem', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt-student', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ platform: 'auto', ref: '1' }),
+    }),
+  );
+  assert.equal(forbiddenRes.status, 403);
+
+  activeRole = 'mentor';
+
+  // LeetCode #1 full statement extraction
+  const lcRes = await handler(
+    new Request('https://camp.example/api/camp/import-cp-problem', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt-mentor', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ platform: 'auto', ref: '1' }),
+    }),
+  );
+  assert.equal(lcRes.status, 200);
+  const lcBody = await lcRes.json();
+  assert.equal(lcBody.platform, 'leetcode');
+  assert.equal(lcBody.problem_code, 'LC-1');
+  assert.equal(lcBody.title, 'Two Sum');
+  assert.equal(lcBody.difficulty, 'easy');
+  assert.equal(lcBody.sample_input, 'nums = [2,7,11,15], target = 9');
+  assert.equal(lcBody.sample_output, '[0,1]');
+  assert.equal(lcBody.partial, false);
+  assert.match(lcBody.constraints_text, /2 <= nums\.length <= 10\^4/);
+
+  // Codeforces 4A full HTML parse when 200 OK
+  cfHtmlStatus = 200;
+  const cfOkRes = await handler(
+    new Request('https://camp.example/api/camp/import-cp-problem', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt-mentor', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ platform: 'auto', ref: '4A' }),
+    }),
+  );
+  assert.equal(cfOkRes.status, 200);
+  const cfOk = await cfOkRes.json();
+  assert.equal(cfOk.problem_code, 'CF-4A');
+  assert.equal(cfOk.title, 'Watermelon');
+  assert.equal(cfOk.input_format, 'Single integer w.');
+  assert.equal(cfOk.sample_input, '8');
+  assert.equal(cfOk.sample_output, 'YES');
+  assert.equal(cfOk.partial, false);
+
+  // Codeforces 1999A graceful partial fallback on Cloudflare 403 challenge
+  cfHtmlStatus = 403;
+  const cfBlockedRes = await handler(
+    new Request('https://camp.example/api/camp/import-cp-problem', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt-mentor', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ platform: 'codeforces', ref: '1999A' }),
+    }),
+  );
+  assert.equal(cfBlockedRes.status, 200);
+  const cfBlocked = await cfBlockedRes.json();
+  assert.equal(cfBlocked.problem_code, 'CF-1999A');
+  assert.equal(cfBlocked.title, 'A+B Again?');
+  assert.equal(cfBlocked.partial, true);
+  assert.match(cfBlocked.warning, /Cloudflare/);
+});

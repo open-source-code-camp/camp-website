@@ -23,8 +23,16 @@ import {
 } from './github-org.mjs';
 import { parseResourceProofUrl } from './resource-proof.mjs';
 import { createAutoSyncScheduler, DEFAULT_SYNC_INTERVAL_MS } from './sync-runner.mjs';
+import {
+  CP_SCREENSHOT_BUCKET,
+  detectImageMimeType,
+  extensionForImageMime,
+  MAX_CP_SCREENSHOT_BYTES,
+} from './cp-arena.mjs';
+import { importExternalCpProblem, parseExternalProblemRef } from './cp-importer.mjs';
 import { parseRepository } from './validation.mjs';
 import {
+  authenticateCampActor,
   createServiceClient,
   finalizeSlotBooking,
   handleCampWrite,
@@ -37,14 +45,17 @@ const PUBLIC_RPCS = new Set([
   'get_project_details',
   'get_leaderboard',
   'get_contributor',
+  'get_cp_arena',
 ]);
 const PRIVATE_RPCS = new Set([
   'get_my_dashboard',
   'list_review_proposals',
   'get_admin_overview',
+  'get_cp_mentor_queue',
 ]);
 const CATALOG_MAX_ITEMS = 500;
 const MAX_BODY_BYTES = 24_576;
+const MAX_SCREENSHOT_UPLOAD_BODY_BYTES = 4_800_000;
 const MAX_WEBHOOK_BYTES = 262_144;
 const TESTING_COOKIE_NAME = 'oscc_testing_pass';
 const TESTING_COOKIE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -696,6 +707,24 @@ export function createCampHandler({
         key,
         () => callRpc(config, 'get_contributor', normalized, null, signal),
         { ttlMs: publicTtlMs, staleTtlMs: publicStaleTtlMs, tags: ['public', 'contributor'], force, waitUntil },
+      );
+      return { payload: result.value, cacheHeader: result.cache, isPrivate: false };
+    }
+
+    if (name === 'get_cp_arena') {
+      const weekNum = args.p_week === undefined || args.p_week === null || args.p_week === ''
+        ? null
+        : Math.max(1, Math.min(10, Math.floor(Number(args.p_week) || 1)));
+      const normalized = { p_week: weekNum };
+      if (accessToken) {
+        const data = await callRpc(config, 'get_cp_arena', normalized, accessToken, signal);
+        return { payload: data, cacheHeader: 'PRIVATE', isPrivate: true };
+      }
+      const key = `rpc:get_cp_arena:${weekNum ?? 'all'}`;
+      const result = await cache.getOrLoad(
+        key,
+        () => callRpc(config, 'get_cp_arena', normalized, null, signal),
+        { ttlMs: publicTtlMs, staleTtlMs: publicStaleTtlMs, tags: ['public', 'cp-arena'], force, waitUntil },
       );
       return { payload: result.value, cacheHeader: result.cache, isPrivate: false };
     }
@@ -1931,6 +1960,164 @@ export function createCampHandler({
           },
         );
         return json(result.value, 200, { 'Cache-Control': 'private, no-store' });
+      }
+
+      if (url.pathname === '/api/camp/import-cp-problem' && request.method === 'POST') {
+        if (!bearer) {
+          throw new BackendError(401, 'Sign in with GitHub to import coding problems.', '42501');
+        }
+        const service = createServiceClient(config, fetchImpl, request.signal);
+        const { actor } = await authenticateCampActor({
+          config,
+          bearer,
+          service,
+          fetchImpl,
+          signal: request.signal,
+        });
+        const [adminRows, mentorRows] = await Promise.all([
+          service.rest(
+            `user_roles?select=role&user_id=eq.${encodeURIComponent(actor)}&role=eq.admin&limit=1`,
+          ),
+          service.rest(
+            `domain_mentors?select=domain_id&user_id=eq.${encodeURIComponent(actor)}&domain_id=eq.cp-dsa&limit=1`,
+          ),
+        ]);
+        const allowed = (Array.isArray(adminRows) && adminRows.length > 0) ||
+          (Array.isArray(mentorRows) && mentorRows.length > 0);
+        if (!allowed) {
+          throw new BackendError(403, 'CP & DSA mentor or administrator access required.', '42501');
+        }
+        const rawBody = await request.text();
+        if (rawBody.length > MAX_BODY_BYTES) {
+          throw new BackendError(413, 'This request is too large.');
+        }
+        let body;
+        try {
+          body = JSON.parse(rawBody);
+        } catch {
+          throw new BackendError(400, 'Send a valid JSON request.');
+        }
+        let parsedRef;
+        try {
+          parsedRef = parseExternalProblemRef(body?.platform || 'auto', body?.ref || '');
+        } catch (err) {
+          throw new BackendError(
+            400,
+            err instanceof Error ? err.message : 'Enter a valid LeetCode or Codeforces problem reference.',
+          );
+        }
+        const cacheKey = parsedRef.platform === 'codeforces'
+          ? `cp-import:cf:${parsedRef.contestId}:${parsedRef.index}`
+          : `cp-import:lc:${parsedRef.kind}:${parsedRef.value}`;
+        try {
+          const cached = await cache.getOrLoad(
+            cacheKey,
+            () =>
+              importExternalCpProblem(body?.platform || 'auto', body?.ref || '', {
+                fetchImpl,
+                cache,
+                signal: request.signal,
+              }),
+            {
+              ttlMs: 300_000,
+              staleTtlMs: 300_000,
+              tags: ['cp-import'],
+              force,
+            },
+          );
+          return json(cached.value, 200, { 'Cache-Control': 'private, no-store' });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Could not fetch external problem.';
+          throw new BackendError(/not found/i.test(msg) ? 404 : 502, msg);
+        }
+      }
+
+      if (url.pathname === '/api/camp/upload-cp-screenshot' && request.method === 'POST') {
+        if (!bearer) {
+          throw new BackendError(401, 'Sign in with GitHub to upload screenshots.', '42501');
+        }
+        const service = createServiceClient(config, fetchImpl, request.signal);
+        const { actor } = await authenticateCampActor({
+          config,
+          bearer,
+          service,
+          fetchImpl,
+          signal: request.signal,
+        });
+        const rawBody = await request.text();
+        if (rawBody.length > MAX_SCREENSHOT_UPLOAD_BODY_BYTES) {
+          throw new BackendError(413, 'Screenshot image is too large (max 3 MB).');
+        }
+        let body;
+        try {
+          body = JSON.parse(rawBody);
+        } catch {
+          throw new BackendError(400, 'Send a valid JSON upload request.');
+        }
+        const base64 = typeof body?.content_base64 === 'string'
+          ? body.content_base64.replace(/^data:[^;]+;base64,/i, '').trim()
+          : '';
+        if (!base64) {
+          throw new BackendError(400, 'Choose an image file to upload.');
+        }
+        const bytes = Uint8Array.from(Buffer.from(base64, 'base64'));
+        if (bytes.length === 0 || bytes.length > MAX_CP_SCREENSHOT_BYTES) {
+          throw new BackendError(400, 'Screenshot image must be 3 MB or smaller.');
+        }
+        const mimeType = detectImageMimeType(bytes);
+        const ext = extensionForImageMime(mimeType);
+        if (!mimeType || !ext) {
+          throw new BackendError(400, 'Only PNG, JPEG, or WebP images are supported.');
+        }
+        const objectPath = `${actor}/${crypto.randomUUID()}.${ext}`;
+        const storageHeaders = {
+          apikey: config.serviceRoleKey,
+          Authorization: `Bearer ${config.serviceRoleKey}`,
+        };
+        const uploadObject = () =>
+          fetchImpl(
+            `${config.url}/storage/v1/object/${CP_SCREENSHOT_BUCKET}/${objectPath}`,
+            {
+              method: 'POST',
+              headers: { ...storageHeaders, 'Content-Type': mimeType, 'x-upsert': 'true' },
+              body: bytes,
+              signal: request.signal ?? AbortSignal.timeout(15_000),
+            },
+          );
+        let uploadRes = await uploadObject();
+        if (uploadRes.status === 404 || uploadRes.status === 400) {
+          const checkText = await uploadRes.text().catch(() => '');
+          if (/bucket/i.test(checkText)) {
+            await fetchImpl(`${config.url}/storage/v1/bucket`, {
+              method: 'POST',
+              headers: { ...storageHeaders, 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                id: CP_SCREENSHOT_BUCKET,
+                name: CP_SCREENSHOT_BUCKET,
+                public: true,
+                file_size_limit: MAX_CP_SCREENSHOT_BYTES,
+                allowed_mime_types: ['image/png', 'image/jpeg', 'image/webp'],
+              }),
+              signal: request.signal ?? AbortSignal.timeout(10_000),
+            }).catch(() => {});
+            uploadRes = await uploadObject();
+          } else {
+            throw new BackendError(502, 'Could not store screenshot. Please retry.');
+          }
+        }
+        if (!uploadRes.ok) {
+          throw new BackendError(502, 'Could not store screenshot. Please retry.');
+        }
+        return json(
+          {
+            url: `${config.url}/storage/v1/object/public/${CP_SCREENSHOT_BUCKET}/${objectPath}`,
+            path: objectPath,
+            mime_type: mimeType,
+            bytes: bytes.length,
+          },
+          200,
+          { 'Cache-Control': 'no-store' },
+        );
       }
 
       if (url.pathname === '/api/camp/write' && request.method === 'POST') {
