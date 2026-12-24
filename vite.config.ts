@@ -23,6 +23,19 @@ export default defineConfig(({ command, mode }) => {
       environment: 'jsdom',
       setupFiles: ['./src/test-setup.ts'],
     },
-    build: { rollupOptions: { output: { manualChunks: { supabase: ['@supabase/supabase-js'] } } } },
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks: {
+            supabase: ['@supabase/supabase-js'],
+            codemirror: [
+              '@uiw/react-codemirror',
+              '@codemirror/theme-one-dark',
+              '@replit/codemirror-vscode-keymap',
+            ],
+          },
+        },
+      },
+    },
   };
 });
