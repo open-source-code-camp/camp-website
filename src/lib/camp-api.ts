@@ -125,6 +125,36 @@ export async function fetchTestingAccessStatus(signal?: AbortSignal): Promise<Te
   return response.json() as Promise<TestingAccessStatus>;
 }
 
+async function isProxyWakeResponse(response: Response): Promise<boolean> {
+  if (![502, 503, 504].includes(response.status)) return false;
+  const contentType = (response.headers.get('content-type') || '').toLowerCase();
+  if (!contentType.includes('application/json')) return true;
+  try {
+    const cloned = response.clone();
+    const body = await cloned.json();
+    return typeof body?.error !== 'string';
+  } catch {
+    return true;
+  }
+}
+
+export async function fetchWithRenderWakeRetry(
+  url: string,
+  init: RequestInit,
+  signal?: AbortSignal,
+): Promise<Response> {
+  try {
+    const response = await fetch(url, { ...init, signal });
+    if (!(await isProxyWakeResponse(response))) {
+      return response;
+    }
+  } catch (caught) {
+    if (signal?.aborted) throw caught;
+  }
+  await waitForBackendHealth({ signal, maxWaitMs: 60_000, delayMs: 2_500 });
+  return fetch(url, { ...init, signal });
+}
+
 export async function waitForBackendHealth(options: {
   signal?: AbortSignal;
   onRetry?: (attempt: number) => void;
@@ -267,22 +297,28 @@ export async function fetchCampRead<N extends keyof ReadResults>(
   if (publicRead) {
     const query = new URLSearchParams({ args: JSON.stringify(args ?? {}) });
     if (options.force) query.set('fresh', '1');
-    response = await fetch(`${base}/camp/read/${encodeURIComponent(name)}?${query.toString()}`, {
-      method: 'GET',
-      credentials: 'include',
-      headers,
-      signal: options.signal,
-    });
+    response = await fetchWithRenderWakeRetry(
+      `${base}/camp/read/${encodeURIComponent(name)}?${query.toString()}`,
+      {
+        method: 'GET',
+        credentials: 'include',
+        headers,
+      },
+      options.signal,
+    );
   } else {
     headers['Content-Type'] = 'application/json';
     const suffix = options.force ? '?fresh=1' : '';
-    response = await fetch(`${base}/camp/read/${encodeURIComponent(name)}${suffix}`, {
-      method: 'POST',
-      credentials: 'include',
-      headers,
-      body: JSON.stringify({ args: args ?? {} }),
-      signal: options.signal,
-    });
+    response = await fetchWithRenderWakeRetry(
+      `${base}/camp/read/${encodeURIComponent(name)}${suffix}`,
+      {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+        body: JSON.stringify({ args: args ?? {} }),
+      },
+      options.signal,
+    );
   }
 
   if (!response.ok) {
@@ -366,22 +402,60 @@ export async function invokeCampWrite(
   action: string,
   payload: object,
   accessToken?: string,
+  signal?: AbortSignal,
 ): Promise<Record<string, unknown>> {
   if (!accessToken) throw new Error('Sign in to continue.');
   const base = resolveApiBase();
-  const response = await fetch(`${base}/camp/write`, {
-    method: 'POST',
-    credentials: 'include',
-    headers: withTestingTokenHeader({
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${accessToken}`,
-    }),
-    body: JSON.stringify({ action, ...payload }),
-  });
+  const response = await fetchWithRenderWakeRetry(
+    `${base}/camp/write`,
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: withTestingTokenHeader({
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+      }),
+      body: JSON.stringify({ action, ...payload }),
+    },
+    signal,
+  );
   if (!response.ok) {
     throw await parseError(response, 'The camp could not save this change. Please retry.');
   }
   return response.json().catch(() => ({}));
+}
+
+export async function runCpSampleTests(
+  input: {
+    problem_id: string;
+    language: import('../types').CpLanguage;
+    source_code: string;
+  },
+  accessToken?: string,
+  signal?: AbortSignal,
+): Promise<import('../types').CpSampleRunResult> {
+  if (!accessToken) {
+    throw new CampApiError(401, 'Sign in with GitHub to test code against samples.', '42501');
+  }
+  const base = resolveApiBase();
+  const response = await fetchWithRenderWakeRetry(
+    `${base}/camp/cp-run-samples`,
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        ...withTestingTokenHeader(),
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify(input),
+    },
+    signal,
+  );
+  if (!response.ok) {
+    throw await parseError(response, 'Could not run sample test cases.');
+  }
+  return response.json() as Promise<import('../types').CpSampleRunResult>;
 }
 
 
@@ -422,6 +496,47 @@ export async function uploadCpScreenshotFile(
   return response.json() as Promise<CpScreenshotUploadResult>;
 }
 
+export interface CpEditorialUploadResult {
+  url: string;
+  path: string;
+  file_name: string;
+  mime_type: string;
+  bytes: number;
+}
+
+export async function uploadCpEditorialFile(
+  contentBase64: string,
+  filename: string,
+  accessToken: string,
+  signal?: AbortSignal,
+): Promise<CpEditorialUploadResult> {
+  if (!accessToken) {
+    throw new CampApiError(401, 'Sign in with GitHub to upload editorial PDFs.', '42501');
+  }
+  const base = resolveApiBase();
+  const response = await fetchWithRenderWakeRetry(
+    `${base}/camp/upload-cp-editorial`,
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        ...withTestingTokenHeader(),
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify({
+        content_base64: contentBase64,
+        filename,
+      }),
+    },
+    signal,
+  );
+  if (!response.ok) {
+    throw await parseError(response, 'Could not upload editorial PDF.');
+  }
+  return response.json() as Promise<CpEditorialUploadResult>;
+}
+
 export async function fetchImportedCpProblem(
   platform: 'auto' | 'leetcode' | 'codeforces',
   ref: string,
@@ -432,17 +547,20 @@ export async function fetchImportedCpProblem(
     throw new CampApiError(401, 'Sign in with GitHub to fetch problems.', '42501');
   }
   const base = resolveApiBase();
-  const response = await fetch(`${base}/camp/import-cp-problem`, {
-    method: 'POST',
-    credentials: 'include',
-    headers: {
-      ...withTestingTokenHeader(),
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${accessToken}`,
+  const response = await fetchWithRenderWakeRetry(
+    `${base}/camp/import-cp-problem`,
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        ...withTestingTokenHeader(),
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify({ platform, ref }),
     },
-    body: JSON.stringify({ platform, ref }),
     signal,
-  });
+  );
   if (!response.ok) {
     throw await parseError(response, 'Could not fetch problem from LeetCode/Codeforces.');
   }

@@ -1,4 +1,13 @@
-import type { CampData, Contribution, CpProblem, CpSubmission, Domain, DomainSlot, Project } from '../types';
+import type {
+  CampData,
+  Contribution,
+  CpEditorialResource,
+  CpProblem,
+  CpSubmission,
+  Domain,
+  DomainSlot,
+  Project,
+} from '../types';
 
 export const domains: Domain[] = [
   {
@@ -273,6 +282,7 @@ export function initialDemo(): CampData {
         problem_code: 'W1-A',
         title: 'Balanced Segment Windows',
         difficulty: 'easy',
+        topic_tags: ['Arrays', 'Loops', 'Problem Solving'],
         statement:
           'Given an array of n integers and an integer k, find the maximum length of a contiguous subarray whose distinct element count does not exceed k. Print both the optimal length and the 0-indexed start and end bounds.',
         input_format:
@@ -282,10 +292,39 @@ export function initialDemo(): CampData {
         constraints_text: 'Time limit: 1.0s · Target O(n) sliding window with hash/frequency map.',
         sample_input: '7 2\n1 2 1 3 2 2 1',
         sample_output: '4 3 6',
-        additional_requirements:
-          'Include your exact time/space recurrence, test the edge cases n = 1 and k = 1, and attach a terminal screenshot showing all sample & edge tests passing.',
+        additional_requirements: '',
         deadline_at: '2026-12-28T18:29:00Z',
         is_published: true,
+        editorial_published: true,
+        editorial_unlock_at: null,
+        editorial_md:
+          'Maintain a two-pointer window [l, r] and a frequency table of distinct values. Whenever distinct count exceeds k, shrink l while decrementing frequency until distinct count returns to k. Time: O(n), Space: O(k).',
+        test_cases: [
+          {
+            ordinal: 1,
+            stdin: '7 2\n1 2 1 3 2 2 1',
+            expected_output: '4 3 6',
+            is_hidden: false,
+            time_limit_ms: 1000,
+            memory_limit_mb: 256,
+          },
+          {
+            ordinal: 2,
+            stdin: '1 1\n42',
+            expected_output: '1 0 0',
+            is_hidden: true,
+            time_limit_ms: 1000,
+            memory_limit_mb: 256,
+          },
+          {
+            ordinal: 3,
+            stdin: '5 1\n7 7 7 7 7',
+            expected_output: '5 0 4',
+            is_hidden: true,
+            time_limit_ms: 1000,
+            memory_limit_mb: 256,
+          },
+        ],
         created_by: 'demo-user-4',
         created_at: date,
         updated_at: date,
@@ -294,20 +333,41 @@ export function initialDemo(): CampData {
         id: 'cp-prob-2',
         week_number: 1,
         problem_code: 'W1-B',
-        title: 'Minimum Toll Relay Graph',
-        difficulty: 'medium',
+        title: 'Digit Sum & Divisor Check',
+        difficulty: 'easy',
+        topic_tags: ['Basic Math', 'Loops'],
         statement:
-          'You are given a weighted directed graph of n checkpoints and m one-way bridges. You may reverse at most one bridge direction at double its toll. Compute the minimum cost from node 1 to node n, or print -1 if unreachable.',
-        input_format:
-          'First line: n and m (2 <= n <= 100000, 1 <= m <= 200000).\nNext m lines: u v w (1 <= u, v <= n, 1 <= w <= 10^9).',
-        output_format: 'Single integer: minimum total cost from 1 to n, or -1.',
-        constraints_text: 'Time limit: 2.0s · Use Dijkstra over a 2-state layered graph.',
-        sample_input: '4 3\n1 2 4\n3 2 3\n3 4 5',
-        sample_output: '15',
-        additional_requirements:
-          'Explain why standard unweighted BFS fails here and attach a screenshot of your layered-graph dry run.',
+          'Given an integer n (1 <= n <= 10^9), compute the sum of its digits and print YES if n is divisible by that digit sum, or NO otherwise.',
+        input_format: 'Single integer n (1 <= n <= 10^9).',
+        output_format: 'Print the digit sum followed by YES or NO on a single line.',
+        constraints_text: 'Time limit: 1.0s · Target O(log10 n) time and O(1) extra space.',
+        sample_input: '18',
+        sample_output: '9 YES',
+        additional_requirements: '',
         deadline_at: '2026-12-28T18:29:00Z',
         is_published: true,
+        editorial_published: false,
+        editorial_unlock_at: null,
+        editorial_md:
+          'Extract digits repeatedly with mod 10 and integer division by 10, sum them, and check n % digitSum == 0.',
+        test_cases: [
+          {
+            ordinal: 1,
+            stdin: '18',
+            expected_output: '9 YES',
+            is_hidden: false,
+            time_limit_ms: 1000,
+            memory_limit_mb: 256,
+          },
+          {
+            ordinal: 2,
+            stdin: '19',
+            expected_output: '10 NO',
+            is_hidden: true,
+            time_limit_ms: 1000,
+            memory_limit_mb: 256,
+          },
+        ],
         created_by: 'demo-user-4',
         created_at: date,
         updated_at: date,
@@ -318,6 +378,7 @@ export function initialDemo(): CampData {
         problem_code: 'W2-A',
         title: 'Convex Hull Parcel Scheduler',
         difficulty: 'hard',
+        topic_tags: ['Dynamic Programming'],
         statement:
           'Divide a sequence of n parcels into contiguous batches where batch cost equals (sum of weights)^2 + C. Minimize total dispatch cost across all partitions.',
         input_format:
@@ -326,15 +387,44 @@ export function initialDemo(): CampData {
         constraints_text: 'Time limit: 2.0s · Target O(n) or O(n log n) via Convex Hull Trick.',
         sample_input: '4 10\n2 3 1 4',
         sample_output: '78',
-        additional_requirements:
-          'Derive the DP transition inequality and attach a verification output screenshot.',
+        additional_requirements: '',
         deadline_at: '2027-01-04T18:29:00Z',
         is_published: true,
+        editorial_published: false,
+        editorial_unlock_at: null,
+        editorial_md: '',
+        test_cases: [
+          {
+            ordinal: 1,
+            stdin: '4 10\n2 3 1 4',
+            expected_output: '78',
+            is_hidden: false,
+            time_limit_ms: 2000,
+            memory_limit_mb: 256,
+          },
+        ],
         created_by: 'demo-mentor-3',
         created_at: '2026-12-08T10:00:00Z',
         updated_at: '2026-12-08T10:00:00Z',
       },
     ] as CpProblem[],
+    cp_editorial_resources: [
+      {
+        id: 'cp-ed-1',
+        week_number: 1,
+        title: 'Week 1 Walkthrough — Sliding Window & Number Theory Notes (PDF)',
+        description:
+          'Mentor-annotated solutions for W1-A and W1-B covering amortized sliding window pointers, GCD/digit-sum invariants, and complexity proofs.',
+        resource_kind: 'pdf',
+        resource_url: 'https://drive.google.com/file/d/1Week1CpEditorialSample/view',
+        file_name: 'week-1-cp-editorial.pdf',
+        is_published: true,
+        unlock_at: null,
+        created_by: 'demo-user-4',
+        created_at: '2026-12-07T18:00:00Z',
+        updated_at: '2026-12-07T18:00:00Z',
+      },
+    ] as CpEditorialResource[],
     cp_submissions: [
       {
         id: 'cp-sub-1',
@@ -343,16 +433,23 @@ export function initialDemo(): CampData {
         language: 'cpp',
         source_code:
           '#include <bits/stdc++.h>\nusing namespace std;\nint main() {\n  int n, k; cin >> n >> k;\n  vector<long long> a(n);\n  for (auto &x : a) cin >> x;\n  unordered_map<long long, int> freq;\n  int l = 0, bestLen = 0, bestL = 0, bestR = 0;\n  for (int r = 0; r < n; ++r) {\n    freq[a[r]]++;\n    while ((int)freq.size() > k) {\n      if (--freq[a[l]] == 0) freq.erase(a[l]);\n      l++;\n    }\n    if (r - l + 1 > bestLen) { bestLen = r - l + 1; bestL = l; bestR = r; }\n  }\n  cout << bestLen << " " << bestL << " " << bestR << "\\n";\n}',
-        program_output: '4 3 6',
         claimed_time_complexity: 'O(n) average with sliding window',
         claimed_space_complexity: 'O(k) distinct keys in map',
         approach_notes:
           'Two-pointer sliding window maintains at most k distinct elements; right pointer advances monotonically and left pointer erases zero-frequency keys.',
-        screenshot_urls: [],
+        correctness_score: 10,
         time_complexity_score: 9,
         space_complexity_score: 8,
         structure_score: 9,
-        total_score: 26,
+        total_score: 36,
+        judge_verdict: 'accepted',
+        passed_tests: 3,
+        total_tests: 3,
+        runtime_ms: 28,
+        memory_kb: 3200,
+        judge_message: 'All 3 tests passed (2 hidden).',
+        judge_queued_at: '2026-12-04T12:00:00Z',
+        judge_completed_at: '2026-12-04T12:00:03Z',
         mentor_feedback: 'Clean O(n) window logic. Reserve unordered_map capacity to avoid rehashing.',
         status: 'evaluated',
         evaluated_by: 'demo-user-4',
@@ -366,17 +463,23 @@ export function initialDemo(): CampData {
         user_id: 'demo-user-6',
         language: 'python',
         source_code:
-          'import heapq, sys\n\ndef solve():\n    data = list(map(int, sys.stdin.read().split()))\n    n, m = data[0], data[1]\n    adj = [[] for _ in range(n + 1)]\n    idx = 2\n    for _ in range(m):\n        u, v, w = data[idx], data[idx + 1], data[idx + 2]\n        idx += 3\n        adj[u].append((v, w, 0))\n        adj[v].append((u, 2 * w, 1))\n    INF = 10**18\n    dist = [[INF, INF] for _ in range(n + 1)]\n    dist[1][0] = 0\n    pq = [(0, 1, 0)]\n    while pq:\n        d, u, used = heapq.heappop(pq)\n        if d != dist[u][used]: continue\n        for v, w, flip in adj[u]:\n            if used + flip <= 1 and d + w < dist[v][used + flip]:\n                dist[v][used + flip] = d + w\n                heapq.heappush(pq, (d + w, v, used + flip))\n    ans = min(dist[n])\n    print(ans if ans < INF else -1)\n\nsolve()\n',
-        program_output: '15',
-        claimed_time_complexity: 'O((n + m) log n)',
-        claimed_space_complexity: 'O(n + m)',
-        approach_notes:
-          'Encode reversal usage in state (node, used_flip in {0,1}) and run Dijkstra once.',
-        screenshot_urls: [],
+          'n = int(input())\ns = sum(map(int, str(n)))\nprint(s, "YES" if n % s == 0 else "NO")\n',
+        claimed_time_complexity: 'O(log10 n)',
+        claimed_space_complexity: 'O(log10 n)',
+        approach_notes: '',
+        correctness_score: 10,
         time_complexity_score: null,
         space_complexity_score: null,
         structure_score: null,
         total_score: 0,
+        judge_verdict: 'accepted',
+        passed_tests: 2,
+        total_tests: 2,
+        runtime_ms: 22,
+        memory_kb: 9120,
+        judge_message: 'All 2 tests passed (1 hidden).',
+        judge_queued_at: '2026-12-06T11:30:00Z',
+        judge_completed_at: '2026-12-06T11:30:02Z',
         mentor_feedback: '',
         status: 'submitted',
         evaluated_by: null,
@@ -405,7 +508,14 @@ export function loadDemo(): CampData {
         ['projects', 'profiles', 'reviews', 'contributions', 'mentors', 'roles'].every((key) =>
           Array.isArray(value[key])
         ) && typeof value.settings?.registration_open === 'boolean'
-      ) return { resource_progress: [], announcements: [], cp_problems: [], cp_submissions: [], ...value };
+      ) return {
+        resource_progress: [],
+        announcements: [],
+        cp_problems: [],
+        cp_editorial_resources: [],
+        cp_submissions: [],
+        ...value,
+      };
     }
   } catch { /* A blocked or damaged store falls back to a fresh preview. */ }
   return initialDemo();

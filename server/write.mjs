@@ -26,7 +26,13 @@ import {
   teamSlugForDomain,
 } from './github-org.mjs';
 import { isGenericCommitTitle } from './auto-label.mjs';
-import { CP_LANGUAGE_IDS, normalizeCpScreenshotUrls } from './cp-arena.mjs';
+import {
+  CP_LANGUAGE_IDS,
+  normalizeCpEditorialResourceUrl,
+  normalizeCpScreenshotUrls,
+  normalizeCpTestCases,
+  normalizeTopicTags,
+} from './cp-arena.mjs';
 import { validateResourceProofInput } from './resource-proof.mjs';
 import { parseRepository, safeExternalUrl } from './validation.mjs';
 
@@ -37,7 +43,7 @@ export class WriteHttpError extends Error {
   }
 }
 
-const MAX_WRITE_BODY_BYTES = 64_000;
+const MAX_WRITE_BODY_BYTES = 262_144;
 
 function text(value, name, min, max) {
   if (typeof value !== 'string' || value.trim().length < min || value.trim().length > max) {
@@ -1317,7 +1323,7 @@ export async function handleCampWrite({
       }
       const problemCode = text(body.problem_code, 'Problem code', 1, 24).toUpperCase();
       const title = text(body.title, 'Problem title', 3, 140);
-      const difficulty = String(body.difficulty || 'medium').trim().toLowerCase();
+      const difficulty = String(body.difficulty || 'easy').trim().toLowerCase();
       if (!['easy', 'medium', 'hard'].includes(difficulty)) {
         throw new WriteHttpError(400, 'Choose easy, medium, or hard difficulty.');
       }
@@ -1329,6 +1335,28 @@ export async function handleCampWrite({
         }
         deadlineAt = new Date(body.deadline_at).toISOString();
       }
+      let editorialUnlockAt = null;
+      if (body.editorial_unlock_at) {
+        if (
+          typeof body.editorial_unlock_at !== 'string' ||
+          !Number.isFinite(Date.parse(body.editorial_unlock_at))
+        ) {
+          throw new WriteHttpError(400, 'Enter a valid editorial unlock timestamp.');
+        }
+        editorialUnlockAt = new Date(body.editorial_unlock_at).toISOString();
+      }
+      let normalizedTests = null;
+      if (body.test_cases !== undefined && body.test_cases !== null) {
+        try {
+          normalizedTests = normalizeCpTestCases(body.test_cases);
+        } catch (err) {
+          throw new WriteHttpError(
+            400,
+            err instanceof Error ? err.message : 'Check your test cases.',
+          );
+        }
+      }
+      const topicTags = normalizeTopicTags(body.topic_tags);
       const problem = await service.rpc('upsert_cp_problem', {
         p_actor: actor,
         p_id: id,
@@ -1349,6 +1377,11 @@ export async function handleCampWrite({
         ).trim(),
         p_deadline_at: deadlineAt,
         p_is_published: body.is_published !== false,
+        p_topic_tags: topicTags,
+        p_editorial_md: optionalText(body.editorial_md, 'Editorial', 20000).trim(),
+        p_editorial_published: Boolean(body.editorial_published),
+        p_editorial_unlock_at: editorialUnlockAt,
+        p_test_cases: normalizedTests,
       });
       return { success: true, problem };
     }
@@ -1373,13 +1406,15 @@ export async function handleCampWrite({
         throw new WriteHttpError(400, 'Source code must contain 5–30000 characters.');
       }
       let screenshotUrls = [];
-      try {
-        screenshotUrls = normalizeCpScreenshotUrls(body.screenshot_urls ?? [], config.url, false);
-      } catch (err) {
-        throw new WriteHttpError(
-          400,
-          err instanceof Error ? err.message : 'Check your attached screenshots.',
-        );
+      if (Array.isArray(body.screenshot_urls) && body.screenshot_urls.length > 0) {
+        try {
+          screenshotUrls = normalizeCpScreenshotUrls(body.screenshot_urls, config.url, false);
+        } catch (err) {
+          throw new WriteHttpError(
+            400,
+            err instanceof Error ? err.message : 'Check your attached screenshots.',
+          );
+        }
       }
       const submission = await service.rpc('submit_cp_solution', {
         p_actor: actor,
@@ -1406,6 +1441,10 @@ export async function handleCampWrite({
     }
     case 'grade_cp_submission': {
       const submissionId = uuid(body.submission_id);
+      const correctnessScore =
+        body.correctness_score === undefined || body.correctness_score === null || body.correctness_score === ''
+          ? null
+          : cpScore(body.correctness_score, 'Correctness');
       const timeScore = cpScore(body.time_complexity_score, 'Time complexity');
       const spaceScore = cpScore(body.space_complexity_score, 'Space complexity');
       const structureScore = cpScore(body.structure_score, 'Overall structure');
@@ -1417,6 +1456,7 @@ export async function handleCampWrite({
       const submission = await service.rpc('grade_cp_submission', {
         p_actor: actor,
         p_submission_id: submissionId,
+        p_correctness_score: correctnessScore,
         p_time_score: timeScore,
         p_space_score: spaceScore,
         p_structure_score: structureScore,
@@ -1424,6 +1464,80 @@ export async function handleCampWrite({
         p_status: status,
       });
       return { success: true, submission };
+    }
+    case 'requeue_cp_judge': {
+      const submissionId = uuid(body.submission_id);
+      const submission = await service.rpc('requeue_cp_judge_submission', {
+        p_actor: actor,
+        p_submission_id: submissionId,
+      });
+      return { success: true, submission };
+    }
+    case 'bulk_finalize_failed_cp': {
+      const problemId = body.problem_id ? uuid(body.problem_id) : null;
+      const weekNumber =
+        body.week_number === undefined || body.week_number === null || body.week_number === ''
+          ? null
+          : Number(body.week_number);
+      if (weekNumber !== null && (!Number.isInteger(weekNumber) || weekNumber < 1 || weekNumber > 10)) {
+        throw new WriteHttpError(400, 'Week number must be between 1 and 10.');
+      }
+      const summary = await service.rpc('bulk_finalize_failed_cp_submissions', {
+        p_actor: actor,
+        p_problem_id: problemId,
+        p_week: weekNumber,
+      });
+      return { success: true, ...summary };
+    }
+    case 'upsert_cp_editorial_resource': {
+      const id = body.id ? uuid(body.id) : null;
+      const weekNumber = Number(body.week_number);
+      if (!Number.isInteger(weekNumber) || weekNumber < 1 || weekNumber > 10) {
+        throw new WriteHttpError(400, 'Week number must be a whole number between 1 and 10.');
+      }
+      const title = text(body.title, 'Editorial title', 3, 140);
+      const description = optionalText(body.description, 'Editorial summary', 2000).trim();
+      const resourceKind = String(body.resource_kind || 'pdf').trim().toLowerCase();
+      if (!['pdf', 'doc', 'link'].includes(resourceKind)) {
+        throw new WriteHttpError(400, 'Choose pdf, doc, or link as the resource type.');
+      }
+      let resourceUrl;
+      try {
+        resourceUrl = normalizeCpEditorialResourceUrl(body.resource_url, false);
+      } catch (err) {
+        throw new WriteHttpError(
+          400,
+          err instanceof Error ? err.message : 'Enter a valid https:// PDF or Docs URL.',
+        );
+      }
+      const fileName = optionalText(body.file_name, 'File name', 180).trim();
+      let unlockAt = null;
+      if (body.unlock_at) {
+        if (typeof body.unlock_at !== 'string' || !Number.isFinite(Date.parse(body.unlock_at))) {
+          throw new WriteHttpError(400, 'Enter a valid unlock timestamp.');
+        }
+        unlockAt = new Date(body.unlock_at).toISOString();
+      }
+      const resource = await service.rpc('upsert_cp_editorial_resource', {
+        p_actor: actor,
+        p_id: id,
+        p_week_number: weekNumber,
+        p_title: title,
+        p_description: description,
+        p_resource_kind: resourceKind,
+        p_resource_url: resourceUrl,
+        p_file_name: fileName,
+        p_is_published: body.is_published !== false,
+        p_unlock_at: unlockAt,
+      });
+      return { success: true, resource };
+    }
+    case 'delete_cp_editorial_resource': {
+      await service.rpc('delete_cp_editorial_resource', {
+        p_actor: actor,
+        p_id: uuid(body.id),
+      });
+      return { success: true };
     }
     default:
       throw new WriteHttpError(400, 'Unknown camp operation.');

@@ -185,6 +185,7 @@ export function previewRead<N extends keyof ReadResults>(
           {
             profile: Profile;
             solved_count: number;
+            correctness_score: number;
             time_score: number;
             space_score: number;
             structure_score: number;
@@ -198,12 +199,14 @@ export function previewRead<N extends keyof ReadResults>(
           const entry = grouped.get(profile.id) ?? {
             profile,
             solved_count: 0,
+            correctness_score: 0,
             time_score: 0,
             space_score: 0,
             structure_score: 0,
             total_score: 0,
           };
           entry.solved_count += 1;
+          entry.correctness_score += sub.correctness_score ?? 0;
           entry.time_score += sub.time_complexity_score ?? 0;
           entry.space_score += sub.space_complexity_score ?? 0;
           entry.structure_score += sub.structure_score ?? 0;
@@ -238,6 +241,7 @@ export function previewRead<N extends keyof ReadResults>(
             quality_score: row.total_score,
             scored_prs: row.solved_count,
             avg_quality: avg,
+            correctness_score: row.correctness_score,
             time_score: row.time_score,
             space_score: row.space_score,
             structure_score: row.structure_score,
@@ -681,15 +685,58 @@ export function previewRead<N extends keyof ReadResults>(
         ),
       );
       const cpProblems = data.cp_problems || [];
+      const cpEditorialResources = data.cp_editorial_resources || [];
       const cpSubmissions = data.cp_submissions || [];
+      const nowMs = Date.now();
+      const isEditorialUnlocked = (p: (typeof cpProblems)[number]) => {
+        if (!p.editorial_published) return false;
+        if (!p.editorial_unlock_at) return true;
+        const ts = Date.parse(p.editorial_unlock_at);
+        return Number.isFinite(ts) && nowMs >= ts;
+      };
+      const isResourceUnlocked = (r: (typeof cpEditorialResources)[number]) => {
+        if (!r.is_published) return false;
+        if (!r.unlock_at) return true;
+        const ts = Date.parse(r.unlock_at);
+        return Number.isFinite(ts) && nowMs >= ts;
+      };
+      const editorial_resources = cpEditorialResources
+        .filter((r) => (r.is_published || isCpMentorOrAdmin) && (weekArg === null || r.week_number === weekArg))
+        .map((r) => {
+          const unlocked = isResourceUnlocked(r);
+          return {
+            ...r,
+            is_unlocked: unlocked,
+            resource_url: isCpMentorOrAdmin || unlocked ? r.resource_url : '',
+            author_username: data.profiles.find((u) => u.id === r.created_by)?.username || '',
+          };
+        })
+        .sort((a, b) =>
+          a.week_number - b.week_number ||
+          b.created_at.localeCompare(a.created_at) ||
+          a.id.localeCompare(b.id)
+        );
       const problems = cpProblems
         .filter((p) => (p.is_published || isCpMentorOrAdmin) && (weekArg === null || p.week_number === weekArg))
-        .map((p) => ({
-          ...p,
-          author_username: data.profiles.find((u) => u.id === p.created_by)?.username || '',
-          submission_count: cpSubmissions.filter((s) => s.problem_id === p.id).length,
-          evaluated_count: cpSubmissions.filter((s) => s.problem_id === p.id && s.status === 'evaluated').length,
-        }))
+        .map((p) => {
+          const allTests = p.test_cases || [];
+          const sampleTests = allTests.filter((t) => !t.is_hidden);
+          const hiddenCount = allTests.filter((t) => t.is_hidden).length;
+          const unlocked = isEditorialUnlocked(p);
+          const { test_cases: _hiddenCases, ...safeProb } = p;
+          return {
+            ...safeProb,
+            topic_tags: p.topic_tags || [],
+            editorial_is_unlocked: unlocked,
+            editorial_md: isCpMentorOrAdmin || unlocked ? (p.editorial_md || '') : '',
+            sample_tests: sampleTests,
+            sample_test_count: sampleTests.length,
+            hidden_test_count: hiddenCount,
+            author_username: data.profiles.find((u) => u.id === p.created_by)?.username || '',
+            submission_count: cpSubmissions.filter((s) => s.problem_id === p.id).length,
+            evaluated_count: cpSubmissions.filter((s) => s.problem_id === p.id && s.status === 'evaluated').length,
+          };
+        })
         .sort((a, b) =>
           a.week_number - b.week_number ||
           a.problem_code.localeCompare(b.problem_code) ||
@@ -710,6 +757,7 @@ export function previewRead<N extends keyof ReadResults>(
         {
           profile: Profile;
           solved_count: number;
+          correctness_score: number;
           time_score: number;
           space_score: number;
           structure_score: number;
@@ -724,6 +772,7 @@ export function previewRead<N extends keyof ReadResults>(
         const row = standingMap.get(profile.id) ?? {
           profile,
           solved_count: 0,
+          correctness_score: 0,
           time_score: 0,
           space_score: 0,
           structure_score: 0,
@@ -731,6 +780,7 @@ export function previewRead<N extends keyof ReadResults>(
           problem_scores: {},
         };
         row.solved_count += 1;
+        row.correctness_score += sub.correctness_score ?? 0;
         row.time_score += sub.time_complexity_score ?? 0;
         row.space_score += sub.space_complexity_score ?? 0;
         row.structure_score += sub.structure_score ?? 0;
@@ -756,6 +806,7 @@ export function previewRead<N extends keyof ReadResults>(
         display_name: row.profile.display_name || row.profile.username,
         avatar_url: row.profile.avatar_url,
         solved_count: row.solved_count,
+        correctness_score: row.correctness_score,
         time_score: row.time_score,
         space_score: row.space_score,
         structure_score: row.structure_score,
@@ -768,9 +819,12 @@ export function previewRead<N extends keyof ReadResults>(
       }));
       result = {
         problems,
+        editorial_resources,
         my_submissions,
         standings,
         is_cp_mentor: isCpMentorOrAdmin,
+        judge_enabled: true,
+        judge_provider: 'onlinecompiler',
       };
       break;
     }
@@ -788,14 +842,46 @@ export function previewRead<N extends keyof ReadResults>(
         throw new Error('CP & DSA mentor or administrator access required.');
       }
       const cpProblems = data.cp_problems || [];
+      const cpEditorialResources = data.cp_editorial_resources || [];
       const cpSubmissions = data.cp_submissions || [];
+      const nowMs = Date.now();
+      const editorial_resources = cpEditorialResources
+        .map((r) => {
+          const unlockTs = r.unlock_at ? Date.parse(r.unlock_at) : NaN;
+          const unlocked = Boolean(
+            r.is_published && (!r.unlock_at || (Number.isFinite(unlockTs) && nowMs >= unlockTs)),
+          );
+          return {
+            ...r,
+            is_unlocked: unlocked,
+            author_username: data.profiles.find((u) => u.id === r.created_by)?.username || '',
+          };
+        })
+        .sort((a, b) =>
+          a.week_number - b.week_number ||
+          b.created_at.localeCompare(a.created_at) ||
+          a.id.localeCompare(b.id)
+        );
       const problems = cpProblems
-        .map((p) => ({
-          ...p,
-          author_username: data.profiles.find((u) => u.id === p.created_by)?.username || '',
-          submission_count: cpSubmissions.filter((s) => s.problem_id === p.id).length,
-          evaluated_count: cpSubmissions.filter((s) => s.problem_id === p.id && s.status === 'evaluated').length,
-        }))
+        .map((p) => {
+          const allTests = p.test_cases || [];
+          const sampleCount = allTests.filter((t) => !t.is_hidden).length;
+          const hiddenCount = allTests.filter((t) => t.is_hidden).length;
+          const unlockTs = p.editorial_unlock_at ? Date.parse(p.editorial_unlock_at) : NaN;
+          const unlocked = Boolean(
+            p.editorial_published && (!p.editorial_unlock_at || (Number.isFinite(unlockTs) && nowMs >= unlockTs)),
+          );
+          return {
+            ...p,
+            topic_tags: p.topic_tags || [],
+            editorial_is_unlocked: unlocked,
+            sample_test_count: sampleCount,
+            hidden_test_count: hiddenCount,
+            author_username: data.profiles.find((u) => u.id === p.created_by)?.username || '',
+            submission_count: cpSubmissions.filter((s) => s.problem_id === p.id).length,
+            evaluated_count: cpSubmissions.filter((s) => s.problem_id === p.id && s.status === 'evaluated').length,
+          };
+        })
         .sort((a, b) =>
           a.week_number - b.week_number ||
           a.problem_code.localeCompare(b.problem_code) ||
@@ -831,6 +917,7 @@ export function previewRead<N extends keyof ReadResults>(
         {
           profile: Profile;
           solved_count: number;
+          correctness_score: number;
           time_score: number;
           space_score: number;
           structure_score: number;
@@ -845,6 +932,7 @@ export function previewRead<N extends keyof ReadResults>(
         const row = standingMap.get(profile.id) ?? {
           profile,
           solved_count: 0,
+          correctness_score: 0,
           time_score: 0,
           space_score: 0,
           structure_score: 0,
@@ -852,6 +940,7 @@ export function previewRead<N extends keyof ReadResults>(
           problem_scores: {},
         };
         row.solved_count += 1;
+        row.correctness_score += sub.correctness_score ?? 0;
         row.time_score += sub.time_complexity_score ?? 0;
         row.space_score += sub.space_complexity_score ?? 0;
         row.structure_score += sub.structure_score ?? 0;
@@ -877,6 +966,7 @@ export function previewRead<N extends keyof ReadResults>(
         display_name: row.profile.display_name || row.profile.username,
         avatar_url: row.profile.avatar_url,
         solved_count: row.solved_count,
+        correctness_score: row.correctness_score,
         time_score: row.time_score,
         space_score: row.space_score,
         structure_score: row.structure_score,
@@ -889,8 +979,11 @@ export function previewRead<N extends keyof ReadResults>(
       }));
       result = {
         problems,
+        editorial_resources,
         submissions,
         standings,
+        judge_enabled: true,
+        judge_provider: 'onlinecompiler',
       };
       break;
     }

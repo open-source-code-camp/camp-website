@@ -146,9 +146,9 @@ export function Projects() {
           <div>
             <h2>CP &amp; DSA runs in the Coding Arena</h2>
             <p>
-              No GitHub forks or pull requests needed for CP &amp; DSA weekly challenges — submit code,
-              output, and screenshots in-app for Time (10) + Space (10) + Structure (10) mentor
-              evaluation.
+              No GitHub forks or pull requests needed for CP &amp; DSA weekly challenges — submit code
+              in-app for automated hidden-test Correctness (10) + Time (10) + Space (10) + Structure
+              (10) evaluation.
             </p>
           </div>
           <Link to='/cp-dsa' className='button primary small-button'>

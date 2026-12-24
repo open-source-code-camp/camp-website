@@ -24,12 +24,22 @@ import {
 import { parseResourceProofUrl } from './resource-proof.mjs';
 import { createAutoSyncScheduler, DEFAULT_SYNC_INTERVAL_MS } from './sync-runner.mjs';
 import {
+  CP_EDITORIAL_BUCKET,
+  CP_LANGUAGE_IDS,
   CP_SCREENSHOT_BUCKET,
   detectImageMimeType,
+  detectPdfHeader,
   extensionForImageMime,
+  MAX_CP_EDITORIAL_BYTES,
   MAX_CP_SCREENSHOT_BYTES,
+  sanitizePdfFilename,
 } from './cp-arena.mjs';
 import { importExternalCpProblem, parseExternalProblemRef } from './cp-importer.mjs';
+import {
+  createCpJudgeScheduler,
+  executeCodeAgainstTests,
+  parseCpJudgeConfig,
+} from './cp-judge.mjs';
 import { parseRepository } from './validation.mjs';
 import {
   authenticateCampActor,
@@ -56,6 +66,7 @@ const PRIVATE_RPCS = new Set([
 const CATALOG_MAX_ITEMS = 500;
 const MAX_BODY_BYTES = 24_576;
 const MAX_SCREENSHOT_UPLOAD_BODY_BYTES = 4_800_000;
+const MAX_EDITORIAL_UPLOAD_BODY_BYTES = 21_500_000;
 const MAX_WEBHOOK_BYTES = 262_144;
 const TESTING_COOKIE_NAME = 'oscc_testing_pass';
 const TESTING_COOKIE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -113,6 +124,75 @@ class BackendError extends Error {
     this.status = status;
     this.code = code;
   }
+}
+
+async function assertCpMentorOrAdmin(service, actor) {
+  const [adminRows, mentorRows] = await Promise.all([
+    service.rest(
+      `user_roles?select=role&user_id=eq.${encodeURIComponent(actor)}&role=eq.admin&limit=1`,
+    ),
+    service.rest(
+      `domain_mentors?select=domain_id&user_id=eq.${encodeURIComponent(actor)}&domain_id=eq.cp-dsa&limit=1`,
+    ),
+  ]);
+  const allowed = (Array.isArray(adminRows) && adminRows.length > 0) ||
+    (Array.isArray(mentorRows) && mentorRows.length > 0);
+  if (!allowed) {
+    throw new BackendError(403, 'CP & DSA mentor or administrator access required.', '42501');
+  }
+}
+
+async function uploadCpBucketObject({
+  config,
+  fetchImpl,
+  signal,
+  bucket,
+  objectPath,
+  contentType,
+  bytes,
+  allowedMimeTypes,
+  maxBytes,
+  errorLabel,
+}) {
+  const storageHeaders = {
+    apikey: config.serviceRoleKey,
+    Authorization: `Bearer ${config.serviceRoleKey}`,
+  };
+  const uploadObject = () =>
+    fetchImpl(
+      `${config.url}/storage/v1/object/${bucket}/${objectPath}`,
+      {
+        method: 'POST',
+        headers: { ...storageHeaders, 'Content-Type': contentType, 'x-upsert': 'true' },
+        body: bytes,
+        signal: signal ?? AbortSignal.timeout(20_000),
+      },
+    );
+  let uploadRes = await uploadObject();
+  if (uploadRes.status === 404 || uploadRes.status === 400) {
+    const checkText = await uploadRes.text().catch(() => '');
+    if (/bucket/i.test(checkText)) {
+      await fetchImpl(`${config.url}/storage/v1/bucket`, {
+        method: 'POST',
+        headers: { ...storageHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: bucket,
+          name: bucket,
+          public: true,
+          file_size_limit: maxBytes,
+          allowed_mime_types: allowedMimeTypes,
+        }),
+        signal: signal ?? AbortSignal.timeout(10_000),
+      }).catch(() => {});
+      uploadRes = await uploadObject();
+    } else {
+      throw new BackendError(502, errorLabel);
+    }
+  }
+  if (!uploadRes.ok) {
+    throw new BackendError(502, errorLabel);
+  }
+  return `${config.url}/storage/v1/object/public/${bucket}/${objectPath}`;
 }
 
 async function hashToken(token) {
@@ -225,6 +305,14 @@ export function createCampHandler({
     intervalMs: syncIntervalMs,
     ...syncSchedulerOptions,
   });
+  const cpJudgeScheduler = createCpJudgeScheduler({
+    config: parseSupabaseConfig(defaultEnv),
+    env: defaultEnv,
+    cache,
+    fetchImpl,
+    enabled: true,
+  });
+  const sampleRunCooldownByUser = new Map();
   async function readUpstreamJson(response) {
     const text = await response.text();
     if (!text) return null;
@@ -712,13 +800,23 @@ export function createCampHandler({
     }
 
     if (name === 'get_cp_arena') {
+      cpJudgeScheduler.onRequest(waitUntil);
       const weekNum = args.p_week === undefined || args.p_week === null || args.p_week === ''
         ? null
         : Math.max(1, Math.min(10, Math.floor(Number(args.p_week) || 1)));
       const normalized = { p_week: weekNum };
+      const judgeCfg = parseCpJudgeConfig(defaultEnv);
       if (accessToken) {
         const data = await callRpc(config, 'get_cp_arena', normalized, accessToken, signal);
-        return { payload: data, cacheHeader: 'PRIVATE', isPrivate: true };
+        return {
+          payload: {
+            ...(data || {}),
+            judge_enabled: Boolean(data?.judge_enabled ?? judgeCfg.enabled),
+            judge_provider: judgeCfg.provider,
+          },
+          cacheHeader: 'PRIVATE',
+          isPrivate: true,
+        };
       }
       const key = `rpc:get_cp_arena:${weekNum ?? 'all'}`;
       const result = await cache.getOrLoad(
@@ -726,7 +824,15 @@ export function createCampHandler({
         () => callRpc(config, 'get_cp_arena', normalized, null, signal),
         { ttlMs: publicTtlMs, staleTtlMs: publicStaleTtlMs, tags: ['public', 'cp-arena'], force, waitUntil },
       );
-      return { payload: result.value, cacheHeader: result.cache, isPrivate: false };
+      return {
+        payload: {
+          ...(result.value || {}),
+          judge_enabled: Boolean(result.value?.judge_enabled ?? judgeCfg.enabled),
+          judge_provider: judgeCfg.provider,
+        },
+        cacheHeader: result.cache,
+        isPrivate: false,
+      };
     }
 
     throw new BackendError(404, 'Unknown read model.');
@@ -1627,7 +1733,13 @@ export function createCampHandler({
 
     if (url.pathname === '/api/health' && request.method === 'GET') {
       return json(
-        { ok: true, stage: config.campStage, cache: cache.info(), sync: autoSyncScheduler.status() },
+        {
+          ok: true,
+          stage: config.campStage,
+          cache: cache.info(),
+          sync: autoSyncScheduler.status(),
+          judge: cpJudgeScheduler.status(),
+        },
         200,
         { 'Cache-Control': 'no-store' },
       );
@@ -1886,6 +1998,14 @@ export function createCampHandler({
               mentor_open_issues: collected.open_issues,
               mentor_token_required_repos: collected.token_required_repos,
             };
+          } else if (name === 'get_cp_mentor_queue') {
+            cpJudgeScheduler.onRequest(ctx.waitUntil?.bind(ctx));
+            const judgeCfg = parseCpJudgeConfig({ ...defaultEnv, ...runtimeEnv });
+            payload = {
+              ...(payload || {}),
+              judge_enabled: Boolean(payload?.judge_enabled ?? judgeCfg.enabled),
+              judge_provider: judgeCfg.provider,
+            };
           }
           return json(payload, 200, {
             'X-Camp-Cache': 'BYPASS',
@@ -1974,19 +2094,7 @@ export function createCampHandler({
           fetchImpl,
           signal: request.signal,
         });
-        const [adminRows, mentorRows] = await Promise.all([
-          service.rest(
-            `user_roles?select=role&user_id=eq.${encodeURIComponent(actor)}&role=eq.admin&limit=1`,
-          ),
-          service.rest(
-            `domain_mentors?select=domain_id&user_id=eq.${encodeURIComponent(actor)}&domain_id=eq.cp-dsa&limit=1`,
-          ),
-        ]);
-        const allowed = (Array.isArray(adminRows) && adminRows.length > 0) ||
-          (Array.isArray(mentorRows) && mentorRows.length > 0);
-        if (!allowed) {
-          throw new BackendError(403, 'CP & DSA mentor or administrator access required.', '42501');
-        }
+        await assertCpMentorOrAdmin(service, actor);
         const rawBody = await request.text();
         if (rawBody.length > MAX_BODY_BYTES) {
           throw new BackendError(413, 'This request is too large.');
@@ -2070,47 +2178,21 @@ export function createCampHandler({
           throw new BackendError(400, 'Only PNG, JPEG, or WebP images are supported.');
         }
         const objectPath = `${actor}/${crypto.randomUUID()}.${ext}`;
-        const storageHeaders = {
-          apikey: config.serviceRoleKey,
-          Authorization: `Bearer ${config.serviceRoleKey}`,
-        };
-        const uploadObject = () =>
-          fetchImpl(
-            `${config.url}/storage/v1/object/${CP_SCREENSHOT_BUCKET}/${objectPath}`,
-            {
-              method: 'POST',
-              headers: { ...storageHeaders, 'Content-Type': mimeType, 'x-upsert': 'true' },
-              body: bytes,
-              signal: request.signal ?? AbortSignal.timeout(15_000),
-            },
-          );
-        let uploadRes = await uploadObject();
-        if (uploadRes.status === 404 || uploadRes.status === 400) {
-          const checkText = await uploadRes.text().catch(() => '');
-          if (/bucket/i.test(checkText)) {
-            await fetchImpl(`${config.url}/storage/v1/bucket`, {
-              method: 'POST',
-              headers: { ...storageHeaders, 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                id: CP_SCREENSHOT_BUCKET,
-                name: CP_SCREENSHOT_BUCKET,
-                public: true,
-                file_size_limit: MAX_CP_SCREENSHOT_BYTES,
-                allowed_mime_types: ['image/png', 'image/jpeg', 'image/webp'],
-              }),
-              signal: request.signal ?? AbortSignal.timeout(10_000),
-            }).catch(() => {});
-            uploadRes = await uploadObject();
-          } else {
-            throw new BackendError(502, 'Could not store screenshot. Please retry.');
-          }
-        }
-        if (!uploadRes.ok) {
-          throw new BackendError(502, 'Could not store screenshot. Please retry.');
-        }
+        const publicUrl = await uploadCpBucketObject({
+          config,
+          fetchImpl,
+          signal: request.signal,
+          bucket: CP_SCREENSHOT_BUCKET,
+          objectPath,
+          contentType: mimeType,
+          bytes,
+          allowedMimeTypes: ['image/png', 'image/jpeg', 'image/webp'],
+          maxBytes: MAX_CP_SCREENSHOT_BYTES,
+          errorLabel: 'Could not store screenshot. Please retry.',
+        });
         return json(
           {
-            url: `${config.url}/storage/v1/object/public/${CP_SCREENSHOT_BUCKET}/${objectPath}`,
+            url: publicUrl,
             path: objectPath,
             mime_type: mimeType,
             bytes: bytes.length,
@@ -2120,8 +2202,166 @@ export function createCampHandler({
         );
       }
 
+      if (url.pathname === '/api/camp/upload-cp-editorial' && request.method === 'POST') {
+        if (!bearer) {
+          throw new BackendError(401, 'Sign in with GitHub to upload editorial PDFs.', '42501');
+        }
+        const service = createServiceClient(config, fetchImpl, request.signal);
+        const { actor } = await authenticateCampActor({
+          config,
+          bearer,
+          service,
+          fetchImpl,
+          signal: request.signal,
+        });
+        await assertCpMentorOrAdmin(service, actor);
+        const rawBody = await request.text();
+        if (rawBody.length > MAX_EDITORIAL_UPLOAD_BODY_BYTES) {
+          throw new BackendError(413, 'Editorial PDF is too large (max 15 MB).');
+        }
+        let body;
+        try {
+          body = JSON.parse(rawBody);
+        } catch {
+          throw new BackendError(400, 'Send a valid JSON upload request.');
+        }
+        const base64 = typeof body?.content_base64 === 'string'
+          ? body.content_base64.replace(/^data:[^;]+;base64,/i, '').trim()
+          : '';
+        if (!base64) {
+          throw new BackendError(400, 'Choose a PDF file to upload.');
+        }
+        const bytes = Uint8Array.from(Buffer.from(base64, 'base64'));
+        if (bytes.length === 0 || bytes.length > MAX_CP_EDITORIAL_BYTES) {
+          throw new BackendError(400, 'Editorial PDF must be 15 MB or smaller.');
+        }
+        if (!detectPdfHeader(bytes)) {
+          throw new BackendError(400, 'Only valid PDF documents (.pdf) can be uploaded directly.');
+        }
+        const cleanName = sanitizePdfFilename(body?.filename);
+        const objectPath = `${actor}/${crypto.randomUUID()}-${cleanName}`;
+        const publicUrl = await uploadCpBucketObject({
+          config,
+          fetchImpl,
+          signal: request.signal,
+          bucket: CP_EDITORIAL_BUCKET,
+          objectPath,
+          contentType: 'application/pdf',
+          bytes,
+          allowedMimeTypes: ['application/pdf'],
+          maxBytes: MAX_CP_EDITORIAL_BYTES,
+          errorLabel: 'Could not store editorial PDF. Please retry.',
+        });
+        return json(
+          {
+            url: publicUrl,
+            path: objectPath,
+            file_name: cleanName,
+            mime_type: 'application/pdf',
+            bytes: bytes.length,
+          },
+          200,
+          { 'Cache-Control': 'no-store' },
+        );
+      }
+
+      if (url.pathname === '/api/camp/cp-run-samples' && request.method === 'POST') {
+        if (!bearer) {
+          throw new BackendError(401, 'Sign in with GitHub to test code against samples.', '42501');
+        }
+        const service = createServiceClient(config, fetchImpl, request.signal);
+        const { actor } = await authenticateCampActor({
+          config,
+          bearer,
+          service,
+          fetchImpl,
+          signal: request.signal,
+        });
+        const nowTs = Date.now();
+        const prevRun = sampleRunCooldownByUser.get(actor) || 0;
+        if (nowTs - prevRun < 2_000) {
+          throw new BackendError(429, 'Wait 2 seconds before running sample tests again.');
+        }
+        sampleRunCooldownByUser.set(actor, nowTs);
+        if (sampleRunCooldownByUser.size > 500) {
+          const cutoff = nowTs - 60_000;
+          for (const [k, ts] of sampleRunCooldownByUser.entries()) {
+            if (ts < cutoff) sampleRunCooldownByUser.delete(k);
+          }
+        }
+
+        const rawBody = await request.text();
+        if (rawBody.length > 48_000) {
+          throw new BackendError(413, 'Source code payload is too large.');
+        }
+        let body;
+        try {
+          body = JSON.parse(rawBody);
+        } catch {
+          throw new BackendError(400, 'Send a valid JSON request.');
+        }
+        const problemId = String(body?.problem_id || '').trim();
+        if (!isUuid(problemId)) {
+          throw new BackendError(400, 'Choose a valid coding problem.');
+        }
+        const language = String(body?.language || '').trim().toLowerCase();
+        if (!CP_LANGUAGE_IDS.has(language)) {
+          throw new BackendError(400, 'Choose a supported programming language.');
+        }
+        const sourceCode = typeof body?.source_code === 'string' ? body.source_code : '';
+        if (sourceCode.trim().length < 5 || sourceCode.length > 30000) {
+          throw new BackendError(400, 'Source code must contain 5–30000 characters.');
+        }
+
+        const judgeCfg = parseCpJudgeConfig({ ...defaultEnv, ...runtimeEnv });
+        if (!judgeCfg.enabled) {
+          throw new BackendError(
+            503,
+            'Automated code runner is not configured yet (set CP_JUDGE_API_KEY on the backend).',
+          );
+        }
+        const allTests = await cpJudgeScheduler.loadProblemTestCases(service, problemId);
+        const visibleSamples = (Array.isArray(allTests) ? allTests : []).filter(
+          (tc) => !tc.is_hidden,
+        );
+        if (visibleSamples.length === 0) {
+          throw new BackendError(
+            400,
+            'This problem does not have visible sample test cases yet.',
+          );
+        }
+
+        try {
+          const result = await executeCodeAgainstTests({
+            judgeConfig: judgeCfg,
+            keyPool: runtimeEnv?.CP_JUDGE_API_KEY || runtimeEnv?.CP_JUDGE_API_KEYS
+              ? undefined
+              : cpJudgeScheduler.keyPool,
+            language,
+            sourceCode,
+            testCases: visibleSamples,
+            sampleOnly: true,
+            fetchImpl,
+            signal: request.signal,
+          });
+          return json(result, 200, { 'Cache-Control': 'private, no-store' });
+        } catch (err) {
+          const statusCode = Number(err?.status) === 429 ? 429 : 502;
+          throw new BackendError(
+            statusCode,
+            err instanceof Error ? err.message : 'Could not run sample tests.',
+          );
+        }
+      }
+
       if (url.pathname === '/api/camp/write' && request.method === 'POST') {
         const rawBody = await request.text();
+        let parsedWriteAction = '';
+        try {
+          parsedWriteAction = String(JSON.parse(rawBody)?.action || '');
+        } catch {
+          parsedWriteAction = '';
+        }
         const result = await handleCampWrite({
           config,
           bearer,
@@ -2132,6 +2372,25 @@ export function createCampHandler({
         cache.invalidateByTag('public');
         cache.invalidateByTag('auth');
         cache.invalidateByTag('user-progress');
+        cache.invalidateByTag('leaderboard');
+        if (
+          [
+            'upsert_cp_problem',
+            'delete_cp_problem',
+            'submit_cp_solution',
+            'grade_cp_submission',
+            'requeue_cp_judge',
+            'bulk_finalize_failed_cp',
+            'upsert_cp_editorial_resource',
+            'delete_cp_editorial_resource',
+          ].includes(parsedWriteAction)
+        ) {
+          cache.invalidateByTag('cp-arena');
+          cache.invalidateByTag('cp-test-cases');
+        }
+        if (['submit_cp_solution', 'requeue_cp_judge'].includes(parsedWriteAction)) {
+          cpJudgeScheduler.nudge(ctx?.waitUntil?.bind(ctx));
+        }
         return json(result, 200, { 'Cache-Control': 'no-store' });
       }
 
@@ -2159,10 +2418,18 @@ export function createCampHandler({
     }
   }
 
-  handleRequest.startAutoSync = () => autoSyncScheduler.start();
-  handleRequest.stopAutoSync = () => autoSyncScheduler.stop();
+  handleRequest.startAutoSync = () => {
+    autoSyncScheduler.start();
+    cpJudgeScheduler.start();
+  };
+  handleRequest.stopAutoSync = () => {
+    autoSyncScheduler.stop();
+    cpJudgeScheduler.stop();
+  };
   handleRequest.syncStatus = () => autoSyncScheduler.status();
   handleRequest.checkAutoSync = (options) => autoSyncScheduler.checkAndSync(options);
+  handleRequest.judgeStatus = () => cpJudgeScheduler.status();
+  handleRequest.drainCpJudge = (options) => cpJudgeScheduler.drain(options);
 
   return handleRequest;
 }

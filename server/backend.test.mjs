@@ -20,6 +20,13 @@ import {
   MENTOR_AUTO_LABEL_WORKFLOW_CONTENT,
   MENTOR_PR_TEMPLATE_CONTENT,
 } from './auto-label.mjs';
+import {
+  createJudgeKeyPool,
+  executeCodeAgainstTests,
+  onlineCompilerIdForLanguage,
+  parseApiKeyList,
+  parseCpJudgeConfig,
+} from './cp-judge.mjs';
 
 test('cache supports TTL, stale-while-revalidate, singleflight, and generation-safe invalidation', async () => {
   let time = 1000;
@@ -2895,7 +2902,11 @@ test('CP & DSA Arena handles screenshot upload, problem CRUD, private reads, sol
         return new Response(
           JSON.stringify({
             id: body.p_submission_id,
-            total_score: body.p_time_score + body.p_space_score + body.p_structure_score,
+            total_score:
+              (body.p_correctness_score ?? 0) +
+              body.p_time_score +
+              body.p_space_score +
+              body.p_structure_score,
             status: body.p_status,
           }),
           { status: 200 },
@@ -3081,6 +3092,345 @@ test('CP & DSA Arena handles screenshot upload, problem CRUD, private reads, sol
   assert.equal(rpcCalls[3].rpc, 'delete_cp_problem');
 });
 
+test('CP & DSA online judge runs OnlineCompiler tests safely, recovers pending jobs on Render wakeup, and supports sample runs and bulk finalize', async () => {
+  const cfg = parseCpJudgeConfig({ CP_JUDGE_API_KEY: 'oc-key-123' });
+  assert.equal(cfg.enabled, true);
+  assert.equal(cfg.provider, 'onlinecompiler');
+  assert.equal(onlineCompilerIdForLanguage('python'), 'python-3.14');
+  assert.equal(onlineCompilerIdForLanguage('cpp'), 'g++-15-cpp20');
+  assert.equal(onlineCompilerIdForLanguage('typescript'), 'typescript-deno');
+
+  // Verify hidden test input/expected_output is never leaked in compile or WA message
+  let ocCalls = 0;
+  const sanitizedResult = await executeCodeAgainstTests({
+    judgeConfig: cfg,
+    language: 'python',
+    sourceCode: 'print(int(input()) * 2)',
+    testCases: [
+      { ordinal: 1, stdin: '21', expected_output: '42', is_hidden: false },
+      { ordinal: 2, stdin: 'SECRET_HIDDEN_INPUT_99', expected_output: 'SECRET_EXPECTED_198', is_hidden: true },
+    ],
+    sampleOnly: false,
+    fetchImpl: async (url, init = {}) => {
+      ocCalls += 1;
+      assert.equal(String(url), 'https://api.onlinecompiler.io/api/run-tests/');
+      const parsed = JSON.parse(String(init.body || '{}'));
+      assert.equal(parsed.tests[0].hidden, false);
+      assert.equal(parsed.tests[1].hidden, true);
+      if (ocCalls === 1) {
+        return new Response('Rate limited', { status: 429, headers: { 'Retry-After': '0' } });
+      }
+      return new Response(
+        JSON.stringify({
+          verdict: 'wrong_answer',
+          passed: 1,
+          total: 2,
+          tests: [
+            { verdict: 'accepted', output: '42', time: '0.015', memory: '2400' },
+            { verdict: 'wrong_answer', output: '999', time: '0.018', memory: '2500' },
+          ],
+        }),
+        { status: 200 },
+      );
+    },
+  });
+  assert.equal(ocCalls, 2);
+  assert.equal(sanitizedResult.verdict, 'wrong_answer');
+  assert.equal(sanitizedResult.passed_tests, 1);
+  assert.equal(sanitizedResult.total_tests, 2);
+  assert.equal(sanitizedResult.correctness_score, 5);
+  assert.equal(sanitizedResult.sample_results.length, 1);
+  assert.equal(sanitizedResult.message.includes('SECRET_HIDDEN_INPUT_99'), false);
+  assert.equal(sanitizedResult.message.includes('SECRET_EXPECTED_198'), false);
+
+  // Verify end-to-end handler: cached test cases, cp-run-samples, Render sleep wakeup recovery, and bulk finalize
+  const problemId = '11111111-1111-4111-8111-111111111111';
+  const submissionId = '22222222-2222-4222-8222-222222222222';
+  let testCaseReads = 0;
+  let pendingJobs = [
+    {
+      submission_id: submissionId,
+      problem_id: problemId,
+      user_id: 'student-1',
+      language: 'cpp',
+      source_code: '#include <iostream>\nint main(){return 0;}',
+      submission_revision: 3,
+    },
+  ];
+  const savedJudgeResults = [];
+  const bulkCalls = [];
+  const requeueCalls = [];
+
+  const waitUntilPromises = [];
+  const handler = createCampHandler({
+    env: {
+      SUPABASE_URL: 'https://proj.supabase.co',
+      SUPABASE_ANON_KEY: 'anon',
+      SUPABASE_SERVICE_ROLE_KEY: 'service',
+      CP_JUDGE_API_KEY: 'oc-key-123',
+      CP_JUDGE_MIN_GAP_MS: '0',
+      TESTING_STAGE: 'false',
+    },
+    fetchImpl: async (input, init = {}) => {
+      const url = String(input);
+      if (url === 'https://proj.supabase.co/auth/v1/user') {
+        const auth = init.headers?.Authorization || init.headers?.authorization || '';
+        return new Response(
+          JSON.stringify({
+            id: auth === 'Bearer jwt-mentor' ? 'mentor-1' : 'student-1',
+            identities: [{ provider: 'github', identity_data: { sub: '2002' } }],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/rest/v1/profiles?select=github_id,username')) {
+        return new Response(JSON.stringify([{ github_id: 2002, username: 'coder' }]), { status: 200 });
+      }
+      if (url.endsWith('/rest/v1/rpc/check_api_rate_limit')) {
+        return new Response('null', { status: 200 });
+      }
+      if (url.includes('/rest/v1/cp_problem_test_cases?')) {
+        testCaseReads += 1;
+        return new Response(
+          JSON.stringify([
+            { id: 'tc-1', ordinal: 1, stdin: '2', expected_output: '4', is_hidden: false, time_limit_ms: 2000, memory_limit_mb: 256 },
+            { id: 'tc-2', ordinal: 2, stdin: '9', expected_output: '18', is_hidden: true, time_limit_ms: 2000, memory_limit_mb: 256 },
+          ]),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/rest/v1/rpc/claim_pending_cp_judge_jobs')) {
+        const claimed = pendingJobs;
+        pendingJobs = [];
+        return new Response(JSON.stringify(claimed), { status: 200 });
+      }
+      if (url.endsWith('/rest/v1/rpc/save_cp_judge_result')) {
+        const body = JSON.parse(String(init.body || '{}'));
+        savedJudgeResults.push(body);
+        return new Response(JSON.stringify({ id: body.p_submission_id, judge_verdict: body.p_verdict }), { status: 200 });
+      }
+      if (url.endsWith('/rest/v1/rpc/get_cp_arena')) {
+        return new Response(
+          JSON.stringify({ problems: [], my_submissions: [], standings: [], is_cp_mentor: false }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/rest/v1/rpc/requeue_cp_judge_submission')) {
+        const body = JSON.parse(String(init.body || '{}'));
+        requeueCalls.push(body);
+        return new Response(JSON.stringify({ id: body.p_submission_id, judge_verdict: 'pending' }), { status: 200 });
+      }
+      if (url.endsWith('/rest/v1/rpc/bulk_finalize_failed_cp_submissions')) {
+        const body = JSON.parse(String(init.body || '{}'));
+        bulkCalls.push(body);
+        return new Response(JSON.stringify({ finalized_count: 3 }), { status: 200 });
+      }
+      if (url === 'https://api.onlinecompiler.io/api/run-tests/') {
+        const parsed = JSON.parse(String(init.body || '{}'));
+        const len = parsed.tests.length;
+        return new Response(
+          JSON.stringify({
+            verdict: 'accepted',
+            passed: len,
+            total: len,
+            tests: parsed.tests.map((_, idx) => ({
+              verdict: 'accepted',
+              output: idx === 0 ? '4' : '18',
+              time: '0.012',
+              memory: '1024',
+            })),
+          }),
+          { status: 200 },
+        );
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    },
+  });
+
+  // 1. Sample run endpoint requires auth, runs only visible samples, and caches problem test cases
+  const sampleRes = await handler(
+    new Request('https://camp.example/api/camp/cp-run-samples', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt-student', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        problem_id: problemId,
+        language: 'python',
+        source_code: 'print(int(input())*2)',
+      }),
+    }),
+  );
+  assert.equal(sampleRes.status, 200);
+  const sampleBody = await sampleRes.json();
+  assert.equal(sampleBody.total_tests, 1);
+  assert.equal(sampleBody.verdict, 'accepted');
+  assert.equal(testCaseReads, 1);
+
+  // Per-user cooldown rejects immediate second sample click
+  const tooFastRes = await handler(
+    new Request('https://camp.example/api/camp/cp-run-samples', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt-student', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        problem_id: problemId,
+        language: 'python',
+        source_code: 'print(int(input())*2)',
+      }),
+    }),
+  );
+  assert.equal(tooFastRes.status, 429);
+
+  // 2. Wakeup recovery: get_cp_arena after Render sleep claims pending job and grades it using cached test cases
+  const wakeRes = await handler(
+    new Request('https://camp.example/api/camp/read/get_cp_arena?args=%7B%7D'),
+    {},
+    { waitUntil: (p) => waitUntilPromises.push(p) },
+  );
+  assert.equal(wakeRes.status, 200);
+  const wakeBody = await wakeRes.json();
+  assert.equal(wakeBody.judge_enabled, true);
+  assert.equal(wakeBody.judge_provider, 'onlinecompiler');
+  await Promise.all(waitUntilPromises);
+
+  assert.equal(savedJudgeResults.length, 1);
+  assert.equal(savedJudgeResults[0].p_verdict, 'accepted');
+  assert.equal(savedJudgeResults[0].p_passed_tests, 2);
+  assert.equal(savedJudgeResults[0].p_total_tests, 2);
+  assert.equal(savedJudgeResults[0].p_correctness_score, 10);
+  assert.equal(testCaseReads, 1);
+
+  // 3. Requeue & bulk finalize write actions map cleanly
+  const requeueRes = await handler(
+    new Request('https://camp.example/api/camp/write', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt-mentor', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'requeue_cp_judge', submission_id: submissionId }),
+    }),
+  );
+  assert.equal(requeueRes.status, 200);
+  assert.equal(requeueCalls[0].p_submission_id, submissionId);
+
+  const bulkRes = await handler(
+    new Request('https://camp.example/api/camp/write', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt-mentor', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'bulk_finalize_failed_cp', week_number: 1, problem_id: problemId }),
+    }),
+  );
+  assert.equal(bulkRes.status, 200);
+  const bulkBody = await bulkRes.json();
+  assert.equal(bulkBody.finalized_count, 3);
+  assert.equal(bulkCalls[0].p_week, 1);
+  assert.equal(bulkCalls[0].p_problem_id, problemId);
+});
+
+test('CP & DSA multi-key pool auto-swaps on quota exhaustion, rate limits, and repeated failures without leaking keys', async () => {
+  const keys = parseApiKeyList('k1, k2\nk2; k3');
+  assert.deepEqual(keys, ['k1', 'k2', 'k3']);
+
+  const cfg = parseCpJudgeConfig({
+    CP_JUDGE_API_KEY: 'key-alpha',
+    CP_JUDGE_API_KEYS: 'key-alpha, key-beta, key-gamma',
+    CP_JUDGE_KEY_FAILURE_THRESHOLD: '3',
+  });
+  assert.deepEqual(cfg.apiKeys, ['key-alpha', 'key-beta', 'key-gamma']);
+
+  let nowMs = 1_000_000;
+  const pool = createJudgeKeyPool(cfg.apiKeys, {
+    failureThreshold: 3,
+    failureCooldownMs: 60_000,
+    rateLimitCooldownMs: 10_000,
+    quotaCooldownMs: 3_600_000,
+    now: () => nowMs,
+  });
+
+  // 1. Key 1 consecutive failures -> circuit-breaks into error_cooldown at threshold=3 -> skips Key 1 cleanly
+  pool.markFailure(0, { status: 503, errorText: 'Transient error 1' });
+  pool.markFailure(0, { status: 503, errorText: 'Transient error 2' });
+  pool.markFailure(0, { status: 503, errorText: 'Transient error 3' });
+  assert.equal(pool.status().activeKeySlot, 2);
+  assert.equal(pool.status().keys[0].state, 'error_cooldown');
+  assert.equal(pool.status().keys[0].failures, 3);
+
+  // Key 2 handles requests without touching Key 1; if Key 2 hits monthly quota full, swaps immediately to Key 3
+  const quotaCalls = [];
+  const afterQuota = await executeCodeAgainstTests({
+    judgeConfig: cfg,
+    keyPool: pool,
+    language: 'python',
+    sourceCode: 'print(42)',
+    testCases: [{ ordinal: 1, stdin: '', expected_output: '42', is_hidden: false }],
+    fetchImpl: async (_url, init) => {
+      const auth = init.headers.Authorization;
+      quotaCalls.push(auth);
+      if (auth === 'key-beta') {
+        return new Response('{"error":"Monthly quota limit exceeded"}', { status: 429 });
+      }
+      return new Response(
+        JSON.stringify({
+          verdict: 'accepted',
+          passed: 1,
+          total: 1,
+          tests: [{ verdict: 'accepted', output: '42', time: '0.01', memory: '1024' }],
+        }),
+        { status: 200 },
+      );
+    },
+  });
+  assert.equal(afterQuota.verdict, 'accepted');
+  assert.deepEqual(quotaCalls, ['key-beta', 'key-gamma']);
+  assert.equal(pool.status().activeKeySlot, 3);
+  assert.equal(pool.status().keys[1].state, 'quota_exhausted');
+
+  // Verify Key 1 cooldown expires cleanly after 60s
+  nowMs += 61_000;
+  assert.equal(pool.status().keys[0].state, 'healthy');
+  assert.equal(pool.status().keys[1].state, 'quota_exhausted');
+
+  // Verify OnlineCompiler's real 404 "Invalid or inactive API key" auto-swaps to backup key too
+  const pool404 = createJudgeKeyPool(['dead-key-1', 'live-key-2']);
+  const res404 = await executeCodeAgainstTests({
+    judgeConfig: { ...cfg, apiKeys: ['dead-key-1', 'live-key-2'] },
+    keyPool: pool404,
+    language: 'python',
+    sourceCode: 'print(42)',
+    testCases: [{ ordinal: 1, stdin: '', expected_output: '42', is_hidden: false }],
+    fetchImpl: async (_url, init) => {
+      if (init.headers.Authorization === 'dead-key-1') {
+        return new Response('{"error":"Invalid or inactive API key"}', { status: 404 });
+      }
+      return new Response(
+        JSON.stringify({
+          verdict: 'accepted',
+          passed: 1,
+          total: 1,
+          tests: [{ verdict: 'accepted', output: '42', time: '0.01', memory: '1024' }],
+        }),
+        { status: 200 },
+      );
+    },
+  });
+  assert.equal(res404.verdict, 'accepted');
+  assert.equal(pool404.status().activeKeySlot, 2);
+  assert.equal(pool404.status().keys[0].state, 'quota_exhausted');
+
+  // Verify /api/health reports pool status without ever exposing raw secret keys
+  const handler = createCampHandler({
+    env: {
+      SUPABASE_URL: 'https://proj.supabase.co',
+      SUPABASE_ANON_KEY: 'anon',
+      SUPABASE_SERVICE_ROLE_KEY: 'service',
+      CP_JUDGE_API_KEYS: 'secret-key-one,secret-key-two,secret-key-three',
+      CAMP_STAGE: 'hosted',
+    },
+  });
+  const healthRes = await handler(new Request('https://camp.example/api/health'));
+  const healthText = await healthRes.text();
+  const health = JSON.parse(healthText);
+  assert.equal(health.judge.keyPool.keyCount, 3);
+  assert.equal(health.judge.keyPool.activeKeySlot, 1);
+  assert.equal(healthText.includes('secret-key-'), false);
+});
+
 test('import-cp-problem enforces mentor/admin auth, parses LeetCode by number, parses Codeforces HTML 200, and falls back gracefully on Cloudflare 403', async () => {
   let activeRole = 'student';
   let cfHtmlStatus = 200;
@@ -3241,4 +3591,146 @@ test('import-cp-problem enforces mentor/admin auth, parses LeetCode by number, p
   assert.equal(cfBlocked.title, 'A+B Again?');
   assert.equal(cfBlocked.partial, true);
   assert.match(cfBlocked.warning, /Cloudflare/);
+});
+
+test('CP & DSA weekly Editorial and Resources uploads valid PDFs and enforces mentor auth on writes', async () => {
+  const storageUploads = [];
+  const editorialRpcs = [];
+  let actorRole = 'participant';
+  const fetchImpl = async (input, init = {}) => {
+    const url = String(input);
+    if (url.includes('/auth/v1/user')) {
+      return new Response(
+        JSON.stringify({
+          id: 'user-cp-1',
+          identities: [{ provider: 'github', identity_data: { sub: '2003' } }],
+        }),
+        { status: 200 },
+      );
+    }
+    if (url.includes('/rest/v1/profiles?select=github_id,username')) {
+      return new Response(JSON.stringify([{ github_id: 2003, username: 'cp-mentor' }]), {
+        status: 200,
+      });
+    }
+    if (url.endsWith('/rest/v1/rpc/check_api_rate_limit')) {
+      return new Response('null', { status: 200 });
+    }
+    if (url.includes('/rest/v1/user_roles?')) {
+      return new Response(JSON.stringify([]), { status: 200 });
+    }
+    if (url.includes('/rest/v1/domain_mentors?')) {
+      return new Response(
+        JSON.stringify(actorRole === 'mentor' ? [{ domain_id: 'cp-dsa' }] : []),
+        { status: 200 },
+      );
+    }
+    if (url.includes('/storage/v1/object/cp-editorial-docs/')) {
+      storageUploads.push({ url, method: init.method, contentType: init.headers['Content-Type'] });
+      return new Response(JSON.stringify({ Key: url }), { status: 200 });
+    }
+    if (url.endsWith('/rest/v1/rpc/upsert_cp_editorial_resource')) {
+      const body = JSON.parse(init.body);
+      editorialRpcs.push({ rpc: 'upsert_cp_editorial_resource', body });
+      return new Response(JSON.stringify({ id: '22222222-2222-4222-8222-222222222222', ...body }), {
+        status: 200,
+      });
+    }
+    if (url.endsWith('/rest/v1/rpc/delete_cp_editorial_resource')) {
+      const body = JSON.parse(init.body);
+      editorialRpcs.push({ rpc: 'delete_cp_editorial_resource', body });
+      return new Response(JSON.stringify({ deleted: true, id: body.p_id }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ error: `Unexpected ${url}` }), { status: 500 });
+  };
+  const handler = createCampHandler({
+    env: {
+      SUPABASE_URL: 'https://proj.supabase.co',
+      SUPABASE_ANON_KEY: 'anon',
+      SUPABASE_SERVICE_ROLE_KEY: 'service',
+      TESTING_STAGE: 'false',
+    },
+    fetchImpl,
+  });
+
+  const unauthRes = await handler(
+    new Request('https://camp.example/api/camp/upload-cp-editorial', {
+      method: 'POST',
+      body: JSON.stringify({ content_base64: '', filename: 'week1.pdf' }),
+    }),
+  );
+  assert.equal(unauthRes.status, 401);
+
+  const participantRes = await handler(
+    new Request('https://camp.example/api/camp/upload-cp-editorial', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt-part', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        content_base64: Buffer.from('%PDF-1.4\n%%EOF').toString('base64'),
+        filename: 'week1.pdf',
+      }),
+    }),
+  );
+  assert.equal(participantRes.status, 403);
+
+  actorRole = 'mentor';
+  const badBytesRes = await handler(
+    new Request('https://camp.example/api/camp/upload-cp-editorial', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt-mentor', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        content_base64: Buffer.from('not a pdf file').toString('base64'),
+        filename: 'fake.pdf',
+      }),
+    }),
+  );
+  assert.equal(badBytesRes.status, 400);
+
+  const okUploadRes = await handler(
+    new Request('https://camp.example/api/camp/upload-cp-editorial', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt-mentor', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        content_base64: Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF').toString('base64'),
+        filename: 'Week 1 Solutions.pdf',
+      }),
+    }),
+  );
+  assert.equal(okUploadRes.status, 200);
+  const uploaded = await okUploadRes.json();
+  assert.match(uploaded.url, /\/storage\/v1\/object\/public\/cp-editorial-docs\/user-cp-1\//);
+  assert.equal(uploaded.file_name, 'Week-1-Solutions.pdf');
+  assert.equal(storageUploads[0].contentType, 'application/pdf');
+
+  const upsertRes = await handler(
+    new Request('https://camp.example/api/camp/write', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt-mentor', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'upsert_cp_editorial_resource',
+        week_number: 1,
+        title: 'Week 1 Official Editorial PDF',
+        resource_kind: 'pdf',
+        resource_url: uploaded.url,
+        file_name: uploaded.file_name,
+        description: 'Detailed proofs for all Week 1 problems.',
+      }),
+    }),
+  );
+  assert.equal(upsertRes.status, 200);
+  assert.equal(editorialRpcs[0].rpc, 'upsert_cp_editorial_resource');
+  assert.equal(editorialRpcs[0].body.p_week_number, 1);
+
+  const delRes = await handler(
+    new Request('https://camp.example/api/camp/write', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt-mentor', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'delete_cp_editorial_resource',
+        id: '22222222-2222-4222-8222-222222222222',
+      }),
+    }),
+  );
+  assert.equal(delRes.status, 200);
+  assert.equal(editorialRpcs[1].rpc, 'delete_cp_editorial_resource');
 });

@@ -106,7 +106,7 @@ export function Leaderboard() {
       <p className='sample-note'>
         {preview ? 'These are illustrative preview contributions. ' : ''}
         {domain === 'cp-dsa'
-          ? 'CP & DSA standings sum mentor evaluations across Time Complexity (0–10), Space Complexity (0–10), and Overall Structure (0–10) = 30 marks max per problem. Mentors are excluded. '
+          ? 'CP & DSA standings sum automated Correctness (0–10 on visible + hidden test cases) plus mentor scores for Time Complexity (0–10), Space Complexity (0–10), and Overall Structure (0–10) = 40 marks max per problem. Mentors are excluded. '
           : 'Ranks prioritize total mentor quality score first (0–10 per merged PR), then average quality and merged PR count. Unreviewed PRs start at 0 points until scored by a mentor. Mentors are excluded.'}
         {domain === 'cp-dsa' && (
           <>
@@ -129,7 +129,8 @@ export function Leaderboard() {
                       <th>Rank</th>
                       <th>Participant</th>
                       <th>Total Marks</th>
-                      <th>Avg / 30</th>
+                      <th>Avg / 40</th>
+                      <th>Correctness</th>
                       <th>Time</th>
                       <th>Space</th>
                       <th>Structure</th>
@@ -168,9 +169,10 @@ export function Leaderboard() {
                           <td><strong>{row.quality_score ?? 0}</strong></td>
                           <td>
                             {typeof row.avg_quality === 'number'
-                              ? `${row.avg_quality}/30`
+                              ? `${row.avg_quality}/40`
                               : <span className='muted'>Pending</span>}
                           </td>
+                          <td>{row.correctness_score ?? 0}</td>
                           <td>{row.time_score ?? 0}</td>
                           <td>{row.space_score ?? 0}</td>
                           <td>{row.structure_score ?? 0}</td>

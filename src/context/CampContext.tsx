@@ -14,10 +14,13 @@ import {
   type AnnouncementInput,
   type CampData,
   type CampSettings,
+  type CpEditorialResourceInput,
   type CpGradeInput,
   type CpImportedProblem,
   type CpImportPlatform,
+  type CpLanguage,
   type CpProblemInput,
+  type CpSampleRunResult,
   type CpSubmissionInput,
   type DomainId,
   type InspectedRepoDetails,
@@ -36,14 +39,20 @@ import {
   fetchImportedCpProblem,
   inspectGitHubRepo,
   invokeCampWrite,
+  runCpSampleTests,
+  uploadCpEditorialFile,
   uploadCpScreenshotFile,
 } from '../lib/camp-api';
 import { invalidateCampCache } from '../lib/read-cache';
-import { configurationError, isLive, supabase, supabaseUrl } from '../lib/supabase';
+import { configurationError, isLive, supabase } from '../lib/supabase';
 import {
+  computeCorrectnessScore,
   CP_LANGUAGES,
+  MAX_CP_EDITORIAL_BYTES,
   MAX_CP_SCREENSHOT_BYTES,
-  normalizeCpScreenshotUrls,
+  normalizeCpEditorialResourceUrl,
+  normalizeCpTestCases,
+  normalizeTopicTags,
   parseRepository,
   safeExternalUrl,
   slotsUsed,
@@ -131,11 +140,21 @@ interface CampContextValue {
   saveAnnouncement: (input: AnnouncementInput) => Promise<void>;
   deleteAnnouncement: (id: string) => Promise<void>;
   uploadCpScreenshot: (file: File) => Promise<string>;
+  uploadCpEditorialPdf: (file: File) => Promise<{ url: string; file_name: string }>;
   importCpProblem: (platform: CpImportPlatform, ref: string) => Promise<CpImportedProblem>;
   saveCpProblem: (input: CpProblemInput) => Promise<void>;
   deleteCpProblem: (id: string) => Promise<void>;
+  saveCpEditorialResource: (input: CpEditorialResourceInput) => Promise<void>;
+  deleteCpEditorialResource: (id: string) => Promise<void>;
+  runCpSamples: (
+    problemId: string,
+    language: CpLanguage,
+    sourceCode: string,
+  ) => Promise<CpSampleRunResult>;
   submitCpSolution: (input: CpSubmissionInput) => Promise<void>;
   gradeCpSubmission: (input: CpGradeInput) => Promise<void>;
+  requeueCpJudge: (submissionId: string) => Promise<void>;
+  bulkFinalizeFailedCp: (problemId?: string | null, weekNumber?: number | null) => Promise<number>;
 }
 const Context = createContext<CampContextValue | null>(null);
 export function CampProvider({ children }: { children: ReactNode }) {
@@ -1022,6 +1041,21 @@ export function CampProvider({ children }: { children: ReactNode }) {
     if (input.deadline_at?.trim() && !Number.isFinite(Date.parse(input.deadline_at))) {
       throw new Error('Enter a valid deadline timestamp.');
     }
+    const editorialUnlockAt = input.editorial_unlock_at?.trim()
+      ? new Date(input.editorial_unlock_at).toISOString()
+      : null;
+    if (input.editorial_unlock_at?.trim() && !Number.isFinite(Date.parse(input.editorial_unlock_at))) {
+      throw new Error('Enter a valid editorial unlock timestamp.');
+    }
+    const topicTags = normalizeTopicTags(input.topic_tags);
+    const normalizedTests = input.test_cases !== undefined
+      ? normalizeCpTestCases(input.test_cases)
+      : undefined;
+    const firstSample = normalizedTests?.find((t) => !t.is_hidden);
+    const sampleIn = input.sample_input !== undefined ? input.sample_input : (firstSample?.stdin ?? '');
+    const sampleOut = input.sample_output !== undefined
+      ? input.sample_output
+      : (firstSample?.expected_output ?? '');
     if (isLive) {
       await api('upsert_cp_problem', {
         ...(input.id ? { id: input.id } : {}),
@@ -1029,15 +1063,20 @@ export function CampProvider({ children }: { children: ReactNode }) {
         problem_code: cleanCode,
         title: cleanTitle,
         difficulty: input.difficulty,
+        topic_tags: topicTags,
         statement: cleanStmt,
         input_format: (input.input_format || '').trim(),
         output_format: (input.output_format || '').trim(),
         constraints_text: (input.constraints_text || '').trim(),
-        sample_input: input.sample_input || '',
-        sample_output: input.sample_output || '',
+        sample_input: sampleIn,
+        sample_output: sampleOut,
         additional_requirements: (input.additional_requirements || '').trim(),
         deadline_at: deadlineAt,
         is_published: input.is_published !== false,
+        editorial_md: (input.editorial_md || '').trim(),
+        editorial_published: Boolean(input.editorial_published),
+        editorial_unlock_at: editorialUnlockAt,
+        ...(normalizedTests !== undefined ? { test_cases: normalizedTests } : {}),
       });
       return;
     }
@@ -1060,15 +1099,20 @@ export function CampProvider({ children }: { children: ReactNode }) {
       existing.problem_code = cleanCode;
       existing.title = cleanTitle;
       existing.difficulty = input.difficulty;
+      existing.topic_tags = topicTags;
       existing.statement = cleanStmt;
       existing.input_format = (input.input_format || '').trim();
       existing.output_format = (input.output_format || '').trim();
       existing.constraints_text = (input.constraints_text || '').trim();
-      existing.sample_input = input.sample_input || '';
-      existing.sample_output = input.sample_output || '';
+      existing.sample_input = sampleIn;
+      existing.sample_output = sampleOut;
       existing.additional_requirements = (input.additional_requirements || '').trim();
       existing.deadline_at = deadlineAt;
       existing.is_published = input.is_published !== false;
+      existing.editorial_md = (input.editorial_md || '').trim();
+      existing.editorial_published = Boolean(input.editorial_published);
+      existing.editorial_unlock_at = editorialUnlockAt;
+      if (normalizedTests !== undefined) existing.test_cases = normalizedTests;
       existing.updated_at = nowIso;
     } else {
       next.cp_problems.push({
@@ -1077,15 +1121,20 @@ export function CampProvider({ children }: { children: ReactNode }) {
         problem_code: cleanCode,
         title: cleanTitle,
         difficulty: input.difficulty,
+        topic_tags: topicTags,
         statement: cleanStmt,
         input_format: (input.input_format || '').trim(),
         output_format: (input.output_format || '').trim(),
         constraints_text: (input.constraints_text || '').trim(),
-        sample_input: input.sample_input || '',
-        sample_output: input.sample_output || '',
+        sample_input: sampleIn,
+        sample_output: sampleOut,
         additional_requirements: (input.additional_requirements || '').trim(),
         deadline_at: deadlineAt,
         is_published: input.is_published !== false,
+        editorial_md: (input.editorial_md || '').trim(),
+        editorial_published: Boolean(input.editorial_published),
+        editorial_unlock_at: editorialUnlockAt,
+        test_cases: normalizedTests || [],
         created_by: actor.id,
         created_at: nowIso,
         updated_at: nowIso,
@@ -1108,6 +1157,57 @@ export function CampProvider({ children }: { children: ReactNode }) {
     next.cp_submissions = (next.cp_submissions || []).filter((s) => s.problem_id !== id);
     savePreview(next);
   };
+  const runCpSamples = async (
+    problemId: string,
+    language: CpLanguage,
+    sourceCode: string,
+  ): Promise<CpSampleRunResult> => {
+    requireUser();
+    if (!CP_LANGUAGES.some((item) => item.id === language)) {
+      throw new Error('Choose a supported programming language.');
+    }
+    if (sourceCode.trim().length < 5 || sourceCode.length > 30000) {
+      throw new Error('Source code must contain 5–30000 characters.');
+    }
+    if (isLive) {
+      return runCpSampleTests(
+        { problem_id: problemId, language, source_code: sourceCode },
+        session?.access_token || '',
+      );
+    }
+    const problem = (data.cp_problems || []).find((p) => p.id === problemId && p.is_published);
+    if (!problem) throw new Error('This coding problem is not available.');
+    const samples = (problem.test_cases || []).filter((t) => !t.is_hidden);
+    const list = samples.length > 0
+      ? samples
+      : problem.sample_input || problem.sample_output
+      ? [{ ordinal: 1, stdin: problem.sample_input, expected_output: problem.sample_output, is_hidden: false }]
+      : [];
+    if (list.length === 0) {
+      throw new Error('This problem does not have visible sample test cases yet.');
+    }
+    return {
+      verdict: 'accepted',
+      passed_tests: list.length,
+      total_tests: list.length,
+      correctness_score: 10,
+      runtime_ms: 19,
+      memory_kb: 2450,
+      message: `All ${list.length} sample tests passed (preview simulation).`,
+      sample_results: list.map((t, idx) => ({
+        ordinal: t.ordinal || idx + 1,
+        is_hidden: false,
+        verdict: 'accepted',
+        passed: true,
+        runtime_ms: 19,
+        memory_kb: 2450,
+        stdin: t.stdin,
+        expected_output: t.expected_output,
+        actual_output: t.expected_output,
+        error: '',
+      })),
+    };
+  };
   const submitCpSolution = async (input: CpSubmissionInput) => {
     const actor = requireUser();
     if (!CP_LANGUAGES.some((item) => item.id === input.language)) {
@@ -1116,21 +1216,14 @@ export function CampProvider({ children }: { children: ReactNode }) {
     if (input.source_code.trim().length < 5 || input.source_code.length > 30000) {
       throw new Error('Source code must contain 5–30000 characters.');
     }
-    const cleanShots = normalizeCpScreenshotUrls(
-      input.screenshot_urls ?? [],
-      supabaseUrl,
-      !isLive,
-    );
     if (isLive) {
       await api('submit_cp_solution', {
         problem_id: input.problem_id,
         language: input.language,
         source_code: input.source_code,
-        program_output: input.program_output || '',
         claimed_time_complexity: (input.claimed_time_complexity || '').trim(),
         claimed_space_complexity: (input.claimed_space_complexity || '').trim(),
         approach_notes: (input.approach_notes || '').trim(),
-        screenshot_urls: cleanShots,
       });
       return;
     }
@@ -1146,15 +1239,28 @@ export function CampProvider({ children }: { children: ReactNode }) {
     if (existing?.status === 'evaluated') {
       throw new Error('This submission has already been evaluated by a mentor.');
     }
+    const totalTests = (problem.test_cases || []).length;
+    const hiddenCount = (problem.test_cases || []).filter((t) => t.is_hidden).length;
+    const previewVerdict = totalTests > 0 ? 'accepted' : 'no_tests';
+    const previewCorrectness = computeCorrectnessScore(totalTests, totalTests, previewVerdict);
     const nowIso = new Date().toISOString();
     if (existing) {
       existing.language = input.language;
       existing.source_code = input.source_code;
-      existing.program_output = input.program_output || '';
       existing.claimed_time_complexity = (input.claimed_time_complexity || '').trim();
       existing.claimed_space_complexity = (input.claimed_space_complexity || '').trim();
       existing.approach_notes = (input.approach_notes || '').trim();
-      existing.screenshot_urls = cleanShots;
+      existing.correctness_score = previewCorrectness;
+      existing.judge_verdict = previewVerdict;
+      existing.passed_tests = totalTests;
+      existing.total_tests = totalTests;
+      existing.runtime_ms = totalTests > 0 ? 24 : null;
+      existing.memory_kb = totalTests > 0 ? 2560 : null;
+      existing.judge_message = totalTests > 0
+        ? `All ${totalTests} tests passed (${hiddenCount} hidden).`
+        : 'No automated test cases attached yet.';
+      existing.judge_queued_at = nowIso;
+      existing.judge_completed_at = totalTests > 0 ? nowIso : null;
       existing.status = 'submitted';
       existing.updated_at = nowIso;
     } else {
@@ -1164,15 +1270,24 @@ export function CampProvider({ children }: { children: ReactNode }) {
         user_id: actor.id,
         language: input.language,
         source_code: input.source_code,
-        program_output: input.program_output || '',
         claimed_time_complexity: (input.claimed_time_complexity || '').trim(),
         claimed_space_complexity: (input.claimed_space_complexity || '').trim(),
         approach_notes: (input.approach_notes || '').trim(),
-        screenshot_urls: cleanShots,
+        correctness_score: previewCorrectness,
         time_complexity_score: null,
         space_complexity_score: null,
         structure_score: null,
         total_score: 0,
+        judge_verdict: previewVerdict,
+        passed_tests: totalTests,
+        total_tests: totalTests,
+        runtime_ms: totalTests > 0 ? 24 : null,
+        memory_kb: totalTests > 0 ? 2560 : null,
+        judge_message: totalTests > 0
+          ? `All ${totalTests} tests passed (${hiddenCount} hidden).`
+          : 'No automated test cases attached yet.',
+        judge_queued_at: nowIso,
+        judge_completed_at: totalTests > 0 ? nowIso : null,
         mentor_feedback: '',
         status: 'submitted',
         evaluated_by: null,
@@ -1192,6 +1307,9 @@ export function CampProvider({ children }: { children: ReactNode }) {
       }
       return val;
     };
+    const c = input.correctness_score !== undefined && input.correctness_score !== null
+      ? checkScore(Number(input.correctness_score), 'Correctness')
+      : undefined;
     const t = checkScore(Number(input.time_complexity_score), 'Time complexity');
     const sp = checkScore(Number(input.space_complexity_score), 'Space complexity');
     const st = checkScore(Number(input.structure_score), 'Overall structure');
@@ -1202,6 +1320,7 @@ export function CampProvider({ children }: { children: ReactNode }) {
     if (isLive) {
       await api('grade_cp_submission', {
         submission_id: input.submission_id,
+        ...(c !== undefined ? { correctness_score: c } : {}),
         time_complexity_score: t,
         space_complexity_score: sp,
         structure_score: st,
@@ -1213,17 +1332,190 @@ export function CampProvider({ children }: { children: ReactNode }) {
     const next = structuredClone(data);
     const sub = (next.cp_submissions || []).find((s) => s.id === input.submission_id);
     if (!sub) throw new Error('Submission not found.');
+    const resolvedCorrectness = c ?? sub.correctness_score ?? 0;
     const nowIso = new Date().toISOString();
+    sub.correctness_score = resolvedCorrectness;
     sub.time_complexity_score = t;
     sub.space_complexity_score = sp;
     sub.structure_score = st;
-    sub.total_score = t + sp + st;
+    sub.total_score = resolvedCorrectness + t + sp + st;
     sub.mentor_feedback = (input.mentor_feedback || '').trim();
     sub.status = status;
     sub.evaluated_by = actor.id;
     sub.evaluated_at = nowIso;
     sub.updated_at = nowIso;
     if (!next.profiles.some((p) => p.id === actor.id)) next.profiles.push(actor);
+    savePreview(next);
+  };
+  const requeueCpJudge = async (submissionId: string) => {
+    requireCpMentorOrAdmin();
+    if (isLive) {
+      await api('requeue_cp_judge', { submission_id: submissionId });
+      return;
+    }
+    const next = structuredClone(data);
+    const sub = (next.cp_submissions || []).find((s) => s.id === submissionId);
+    if (!sub) throw new Error('Submission not found.');
+    const prob = (next.cp_problems || []).find((p) => p.id === sub.problem_id);
+    const count = (prob?.test_cases || []).length;
+    if (count === 0) {
+      throw new Error('Add at least one test case to this problem before running the auto-judge.');
+    }
+    const nowIso = new Date().toISOString();
+    sub.judge_verdict = 'accepted';
+    sub.passed_tests = count;
+    sub.total_tests = count;
+    sub.correctness_score = 10;
+    sub.runtime_ms = 23;
+    sub.memory_kb = 2500;
+    sub.judge_message = `All ${count} tests passed.`;
+    sub.judge_completed_at = nowIso;
+    savePreview(next);
+  };
+  const bulkFinalizeFailedCp = async (
+    problemId: string | null = null,
+    weekNumber: number | null = null,
+  ): Promise<number> => {
+    const actor = requireCpMentorOrAdmin();
+    if (isLive) {
+      const summary = await api('bulk_finalize_failed_cp', {
+        ...(problemId ? { problem_id: problemId } : {}),
+        ...(weekNumber ? { week_number: weekNumber } : {}),
+      });
+      return Number(summary?.finalized_count ?? 0);
+    }
+    const next = structuredClone(data);
+    const problemMap = new Map((next.cp_problems || []).map((p) => [p.id, p]));
+    const failedVerdicts = new Set(['wrong_answer', 'tle', 'mle', 'runtime_error', 'compile_error']);
+    const nowIso = new Date().toISOString();
+    let count = 0;
+    for (const sub of next.cp_submissions || []) {
+      const prob = problemMap.get(sub.problem_id);
+      if (!prob) continue;
+      if (sub.status === 'evaluated' || sub.user_id === actor.id) continue;
+      if (!failedVerdicts.has(sub.judge_verdict || '')) continue;
+      if (problemId && sub.problem_id !== problemId) continue;
+      if (weekNumber && prob.week_number !== weekNumber) continue;
+      sub.correctness_score = sub.correctness_score ?? 0;
+      sub.time_complexity_score = 0;
+      sub.space_complexity_score = 0;
+      sub.structure_score = 0;
+      sub.total_score = sub.correctness_score;
+      if (!sub.mentor_feedback.trim()) {
+        sub.mentor_feedback = 'Auto-finalized: submission did not pass all automated test cases.';
+      }
+      sub.status = 'evaluated';
+      sub.evaluated_by = actor.id;
+      sub.evaluated_at = nowIso;
+      sub.updated_at = nowIso;
+      count += 1;
+    }
+    savePreview(next);
+    return count;
+  };
+  const uploadCpEditorialPdf = async (
+    file: File,
+  ): Promise<{ url: string; file_name: string }> => {
+    requireCpMentorOrAdmin();
+    if (!file || file.size === 0 || file.size > MAX_CP_EDITORIAL_BYTES) {
+      throw new Error('Editorial PDF must be 15 MB or smaller.');
+    }
+    const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+    if (!isPdf) {
+      throw new Error('Select a PDF (.pdf) file to upload directly, or paste a Google Docs URL.');
+    }
+    const dataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('Could not read the selected PDF file.'));
+      reader.readAsDataURL(file);
+    });
+    if (isLive) {
+      const uploaded = await uploadCpEditorialFile(
+        dataUrl,
+        file.name,
+        session?.access_token || '',
+      );
+      return { url: uploaded.url, file_name: uploaded.file_name };
+    }
+    return { url: dataUrl, file_name: file.name || 'editorial.pdf' };
+  };
+  const saveCpEditorialResource = async (input: CpEditorialResourceInput) => {
+    const actor = requireCpMentorOrAdmin();
+    const weekNumber = Number(input.week_number);
+    if (!Number.isInteger(weekNumber) || weekNumber < 1 || weekNumber > 10) {
+      throw new Error('Week number must be a whole number between 1 and 10.');
+    }
+    const cleanTitle = (input.title || '').trim();
+    if (cleanTitle.length < 3 || cleanTitle.length > 140) {
+      throw new Error('Editorial title must contain 3–140 characters.');
+    }
+    const cleanUrl = normalizeCpEditorialResourceUrl(input.resource_url, !isLive);
+    let unlockAt: string | null = null;
+    if (input.unlock_at) {
+      if (!Number.isFinite(Date.parse(input.unlock_at))) {
+        throw new Error('Enter a valid unlock date and time.');
+      }
+      unlockAt = new Date(input.unlock_at).toISOString();
+    }
+    if (isLive) {
+      await api('upsert_cp_editorial_resource', {
+        id: input.id || null,
+        week_number: weekNumber,
+        title: cleanTitle,
+        description: (input.description || '').trim(),
+        resource_kind: input.resource_kind || 'pdf',
+        resource_url: cleanUrl,
+        file_name: (input.file_name || '').trim(),
+        is_published: input.is_published !== false,
+        unlock_at: unlockAt,
+      });
+      return;
+    }
+    const next = structuredClone(data);
+    next.cp_editorial_resources = next.cp_editorial_resources || [];
+    const nowIso = new Date().toISOString();
+    const existing = input.id ? next.cp_editorial_resources.find((r) => r.id === input.id) : undefined;
+    if (existing) {
+      existing.week_number = weekNumber;
+      existing.title = cleanTitle;
+      existing.description = (input.description || '').trim();
+      existing.resource_kind = input.resource_kind || 'pdf';
+      existing.resource_url = cleanUrl;
+      existing.file_name = (input.file_name || '').trim();
+      existing.is_published = input.is_published !== false;
+      existing.unlock_at = unlockAt;
+      existing.updated_at = nowIso;
+    } else {
+      next.cp_editorial_resources.push({
+        id: crypto.randomUUID(),
+        week_number: weekNumber,
+        title: cleanTitle,
+        description: (input.description || '').trim(),
+        resource_kind: input.resource_kind || 'pdf',
+        resource_url: cleanUrl,
+        file_name: (input.file_name || '').trim(),
+        is_published: input.is_published !== false,
+        unlock_at: unlockAt,
+        created_by: actor.id,
+        created_at: nowIso,
+        updated_at: nowIso,
+      });
+    }
+    if (!next.profiles.some((p) => p.id === actor.id)) next.profiles.push(actor);
+    savePreview(next);
+  };
+  const deleteCpEditorialResource = async (id: string) => {
+    requireCpMentorOrAdmin();
+    if (isLive) {
+      await api('delete_cp_editorial_resource', { id });
+      return;
+    }
+    const next = structuredClone(data);
+    const list = next.cp_editorial_resources || [];
+    const filtered = list.filter((r) => r.id !== id);
+    if (filtered.length === list.length) throw new Error('Editorial resource not found.');
+    next.cp_editorial_resources = filtered;
     savePreview(next);
   };
   const signIn = async () => {
@@ -1344,11 +1636,17 @@ export function CampProvider({ children }: { children: ReactNode }) {
         saveAnnouncement,
         deleteAnnouncement,
         uploadCpScreenshot,
+        uploadCpEditorialPdf,
         importCpProblem,
         saveCpProblem,
         deleteCpProblem,
+        saveCpEditorialResource,
+        deleteCpEditorialResource,
+        runCpSamples,
         submitCpSolution,
         gradeCpSubmission,
+        requeueCpJudge,
+        bulkFinalizeFailedCp,
       }}
     >
       {children}

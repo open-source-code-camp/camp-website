@@ -317,6 +317,7 @@ export interface CampData {
   resource_progress?: ResourceProgress[];
   announcements?: Announcement[];
   cp_problems?: CpProblem[];
+  cp_editorial_resources?: CpEditorialResource[];
   cp_submissions?: CpSubmission[];
   settings: CampSettings;
 }
@@ -407,6 +408,7 @@ export interface LeaderboardEntry extends ContributionSummary {
   global_quality_score?: number;
   global_scored_prs?: number;
   global_avg_quality?: number | null;
+  correctness_score?: number;
   time_score?: number;
   space_score?: number;
   structure_score?: number;
@@ -564,6 +566,51 @@ export type CpLanguage =
 
 export type CpDifficulty = 'easy' | 'medium' | 'hard';
 export type CpSubmissionStatus = 'submitted' | 'evaluated' | 'needs_revision';
+export type CpJudgeVerdict =
+  | 'pending'
+  | 'running'
+  | 'accepted'
+  | 'wrong_answer'
+  | 'tle'
+  | 'mle'
+  | 'runtime_error'
+  | 'compile_error'
+  | 'judge_error'
+  | 'no_tests';
+
+export interface CpTestCase {
+  id?: string;
+  ordinal?: number;
+  stdin: string;
+  expected_output: string;
+  is_hidden: boolean;
+  time_limit_ms?: number;
+  memory_limit_mb?: number;
+}
+
+export interface CpSampleTestOutcome {
+  ordinal: number;
+  is_hidden: boolean;
+  verdict: string;
+  passed: boolean;
+  runtime_ms: number | null;
+  memory_kb: number | null;
+  actual_output?: string;
+  stdin?: string;
+  expected_output?: string;
+  error?: string;
+}
+
+export interface CpSampleRunResult {
+  verdict: CpJudgeVerdict;
+  passed_tests: number;
+  total_tests: number;
+  correctness_score: number | null;
+  runtime_ms: number | null;
+  memory_kb: number | null;
+  message: string;
+  sample_results: CpSampleTestOutcome[];
+}
 
 export interface CpProblem {
   id: string;
@@ -571,6 +618,7 @@ export interface CpProblem {
   problem_code: string;
   title: string;
   difficulty: CpDifficulty;
+  topic_tags?: string[];
   statement: string;
   input_format: string;
   output_format: string;
@@ -580,6 +628,14 @@ export interface CpProblem {
   additional_requirements: string;
   deadline_at: string | null;
   is_published: boolean;
+  editorial_md?: string;
+  editorial_published?: boolean;
+  editorial_unlock_at?: string | null;
+  editorial_is_unlocked?: boolean;
+  sample_test_count?: number;
+  hidden_test_count?: number;
+  sample_tests?: CpTestCase[];
+  test_cases?: CpTestCase[];
   created_by?: string | null;
   author_username?: string;
   submission_count?: number;
@@ -594,15 +650,24 @@ export interface CpSubmission {
   user_id: string;
   language: CpLanguage;
   source_code: string;
-  program_output: string;
+  program_output?: string;
   claimed_time_complexity: string;
   claimed_space_complexity: string;
   approach_notes: string;
-  screenshot_urls: string[];
+  screenshot_urls?: string[];
+  correctness_score?: number | null;
   time_complexity_score: number | null;
   space_complexity_score: number | null;
   structure_score: number | null;
   total_score: number;
+  judge_verdict?: CpJudgeVerdict;
+  passed_tests?: number;
+  total_tests?: number;
+  runtime_ms?: number | null;
+  memory_kb?: number | null;
+  judge_message?: string;
+  judge_queued_at?: string | null;
+  judge_completed_at?: string | null;
   mentor_feedback: string;
   status: CpSubmissionStatus;
   evaluated_by?: string | null;
@@ -618,6 +683,7 @@ export interface CpStandingRow {
   display_name: string;
   avatar_url: string;
   solved_count: number;
+  correctness_score: number;
   time_score: number;
   space_score: number;
   structure_score: number;
@@ -627,11 +693,45 @@ export interface CpStandingRow {
   rank: number;
 }
 
+export type CpEditorialKind = 'pdf' | 'doc' | 'link';
+
+export interface CpEditorialResource {
+  id: string;
+  week_number: number;
+  title: string;
+  description: string;
+  resource_kind: CpEditorialKind;
+  resource_url: string;
+  file_name: string;
+  is_published: boolean;
+  unlock_at: string | null;
+  is_unlocked?: boolean;
+  created_by?: string | null;
+  author_username?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CpEditorialResourceInput {
+  id?: string | null;
+  week_number: number;
+  title: string;
+  description?: string;
+  resource_kind: CpEditorialKind;
+  resource_url: string;
+  file_name?: string;
+  is_published?: boolean;
+  unlock_at?: string | null;
+}
+
 export interface CpArenaResult {
   problems: CpProblem[];
+  editorial_resources?: CpEditorialResource[];
   my_submissions: CpSubmission[];
   standings: CpStandingRow[];
   is_cp_mentor: boolean;
+  judge_enabled?: boolean;
+  judge_provider?: string;
 }
 
 export interface CpMentorSubmission extends CpSubmission {
@@ -646,8 +746,11 @@ export interface CpMentorSubmission extends CpSubmission {
 
 export interface CpMentorQueueResult {
   problems: CpProblem[];
+  editorial_resources?: CpEditorialResource[];
   submissions: CpMentorSubmission[];
   standings: CpStandingRow[];
+  judge_enabled?: boolean;
+  judge_provider?: string;
 }
 
 export interface CpProblemInput {
@@ -656,6 +759,7 @@ export interface CpProblemInput {
   problem_code: string;
   title: string;
   difficulty: CpDifficulty;
+  topic_tags?: string[];
   statement: string;
   input_format?: string;
   output_format?: string;
@@ -665,21 +769,24 @@ export interface CpProblemInput {
   additional_requirements?: string;
   deadline_at?: string | null;
   is_published?: boolean;
+  editorial_md?: string;
+  editorial_published?: boolean;
+  editorial_unlock_at?: string | null;
+  test_cases?: CpTestCase[];
 }
 
 export interface CpSubmissionInput {
   problem_id: string;
   language: CpLanguage;
   source_code: string;
-  program_output?: string;
   claimed_time_complexity?: string;
   claimed_space_complexity?: string;
   approach_notes?: string;
-  screenshot_urls?: string[];
 }
 
 export interface CpGradeInput {
   submission_id: string;
+  correctness_score?: number | null;
   time_complexity_score: number;
   space_complexity_score: number;
   structure_score: number;
