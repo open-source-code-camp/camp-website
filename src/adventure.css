@@ -4156,3 +4156,217 @@ textarea:focus-visible {
     grid-template-columns: 1fr;
   }
 }
+
+/* Open-Source Challenges Tab & Issue Browser */
+.challenge-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+.challenge-banner svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--amber);
+}
+.challenge-toolbar-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.challenge-summary-bar {
+  margin: 0 0 16px;
+  font-size: .88rem;
+  color: var(--muted);
+}
+.challenge-list {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.challenge-repo-card {
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.challenge-repo-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+}
+.challenge-repo-head h2 {
+  margin: 8px 0 4px;
+  font-size: clamp(1.25rem, 2vw, 1.55rem);
+}
+.challenge-repo-head h2 a {
+  color: var(--text);
+  text-decoration: none;
+}
+.challenge-repo-head h2 a:hover {
+  color: var(--sage);
+  text-decoration: underline;
+}
+.challenge-repo-badges,
+.challenge-repo-meta,
+.challenge-repo-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.challenge-repo-meta {
+  font-size: .84rem;
+  color: var(--muted);
+}
+.challenge-maintainer {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.challenge-maintainer a {
+  color: inherit;
+}
+.challenge-repo-desc {
+  margin: 0;
+  font-size: .94rem;
+  line-height: 1.6;
+  color: var(--text);
+}
+.challenge-repo-help {
+  margin: 0;
+  font-size: .88rem;
+  line-height: 1.55;
+  color: #cfe0dc;
+}
+.challenge-issues-box {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: rgba(11, 20, 23, .78);
+}
+.challenge-issues-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.challenge-issues-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.challenge-issue-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 14px;
+  border-radius: 6px;
+  border: 1px solid rgba(53, 80, 70, .75);
+  background: #101c1f;
+}
+.challenge-issue-item:hover {
+  border-color: rgba(83, 196, 128, .48);
+}
+.challenge-issue-main {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+.challenge-issue-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.challenge-issue-link,
+.challenge-issue-title {
+  font-size: .95rem;
+  font-weight: 700;
+  color: var(--text);
+  text-decoration: none;
+  line-height: 1.4;
+}
+.challenge-issue-link:hover {
+  color: var(--sage);
+  text-decoration: underline;
+}
+.challenge-issue-labels {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.challenge-label {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: .73rem;
+  font-weight: 700;
+  border: 1px solid var(--line);
+  background: rgba(29, 49, 53, .75);
+  color: #cfe0dc;
+}
+.challenge-label.is-bug {
+  background: rgba(217, 83, 79, .18);
+  border-color: rgba(235, 118, 114, .45);
+  color: #ffaaa6;
+}
+.challenge-label.is-starter {
+  background: rgba(139, 92, 246, .2);
+  border-color: rgba(167, 139, 250, .48);
+  color: #ddd6fe;
+}
+.challenge-label.is-help {
+  background: rgba(83, 196, 128, .18);
+  border-color: rgba(83, 196, 128, .48);
+  color: #9ff0ba;
+}
+.challenge-label.is-challenge {
+  background: rgba(229, 178, 63, .18);
+  border-color: rgba(229, 178, 63, .5);
+  color: #f6d17d;
+}
+.challenge-issue-excerpt {
+  margin: 0;
+  font-size: .84rem;
+  line-height: 1.5;
+  color: #b7cbc6;
+}
+.challenge-issue-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  font-size: .78rem;
+  color: var(--muted);
+}
+.challenge-issue-comments {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.challenge-solve-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+@media (max-width: 720px) {
+  .challenge-issue-item {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .challenge-solve-btn {
+    align-self: flex-start;
+  }
+}

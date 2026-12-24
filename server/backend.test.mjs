@@ -3734,3 +3734,115 @@ test('CP & DSA weekly Editorial and Resources uploads valid PDFs and enforces me
   assert.equal(delRes.status, 200);
   assert.equal(editorialRpcs[1].rpc, 'delete_cp_editorial_resource');
 });
+
+test('list_challenges filters mentor challenge repos, excludes PRs from GitHub issues, and supports search', async () => {
+  let issueFetchCount = 0;
+  const handler = createCampHandler({
+    env: {
+      SUPABASE_URL: 'https://proj.supabase.co',
+      SUPABASE_ANON_KEY: 'anon',
+      SUPABASE_SERVICE_ROLE_KEY: 'service',
+      TESTING_STAGE: 'false',
+    },
+    fetchImpl: async (input) => {
+      const url = String(input);
+      if (url.endsWith('/rest/v1/rpc/check_api_rate_limit')) {
+        return new Response('null', { status: 200 });
+      }
+      if (url.endsWith('/rest/v1/rpc/list_projects')) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: 'medbrief-1',
+                title: 'MedBrief',
+                domain_id: 'ai-ml',
+                source_type: 'mentor_personal',
+                status: 'approved',
+                repo_owner: 'Jayant-Chaudhary',
+                repo_name: 'medBrief',
+                repo_url: 'https://github.com/Jayant-Chaudhary/medBrief',
+                tech_stack: ['React', 'Express'],
+                help_needed: 'Solve #5 or #6',
+                open_issues_count: null,
+                created_at: '2026-12-20T00:00:00Z',
+              },
+              {
+                id: 'slot-1',
+                title: 'AI Slot 1',
+                domain_id: 'ai-ml',
+                source_type: 'org_slot',
+                status: 'approved',
+                repo_owner: 'open-source-code-camp',
+                repo_name: 'ai-ml-slot-1',
+                repo_url: 'https://github.com/open-source-code-camp/ai-ml-slot-1',
+                tech_stack: ['Python'],
+                help_needed: '',
+                open_issues_count: 1,
+                created_at: '2026-12-21T00:00:00Z',
+              },
+            ],
+            total: 2,
+            page: 1,
+            page_size: 50,
+            all_projects: 2,
+            technologies: ['Express', 'Python', 'React'],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === 'https://api.github.com/repos/Jayant-Chaudhary/medBrief/issues?state=open&per_page=25') {
+        issueFetchCount += 1;
+        return new Response(
+          JSON.stringify([
+            {
+              number: 5,
+              title: '[Bug] Assistant loses track',
+              html_url: 'https://github.com/Jayant-Chaudhary/medBrief/issues/5',
+              body: '### Summary\nKeeps workflow state cleanly across retries.',
+              comments: 2,
+              user: { login: 'Jayant-Chaudhary' },
+              labels: [{ name: 'bug' }, { name: 'hacksagon' }],
+              created_at: '2026-12-22T00:00:00Z',
+              updated_at: '2026-12-23T00:00:00Z',
+            },
+            {
+              number: 99,
+              title: 'Some open PR returned by GitHub issues API',
+              pull_request: { url: 'https://api.github.com/repos/Jayant-Chaudhary/medBrief/pulls/99' },
+            },
+          ]),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ error: `Unexpected ${url}` }), { status: 500 });
+    },
+  });
+
+  const allRes = await handler(
+    new Request('https://camp.example/api/camp/read/list_challenges?args=%7B%7D'),
+  );
+  assert.equal(allRes.status, 200);
+  const allBody = await allRes.json();
+  assert.equal(allBody.items.length, 1);
+  assert.equal(allBody.items[0].project.title, 'MedBrief');
+  assert.equal(allBody.items[0].project.open_issues_count, 1);
+  assert.equal(allBody.items[0].open_issues.length, 1);
+  assert.equal(allBody.items[0].open_issues[0].number, 5);
+  assert.equal(allBody.items[0].open_issues[0].comments, 2);
+  assert.match(allBody.items[0].open_issues[0].body_preview, /workflow state/);
+  assert.equal(allBody.total_issues, 1);
+
+  const searchRes = await handler(
+    new Request(
+      `https://camp.example/api/camp/read/list_challenges?args=${encodeURIComponent(
+        JSON.stringify({ p_search: 'hacksagon' }),
+      )}`,
+    ),
+  );
+  assert.equal(searchRes.status, 200);
+  const searchBody = await searchRes.json();
+  assert.equal(searchBody.items.length, 1);
+  assert.equal(searchBody.items[0].open_issues[0].number, 5);
+  assert.equal(issueFetchCount, 1);
+});

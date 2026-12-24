@@ -243,6 +243,7 @@ export function ProjectDetails() {
   const domain = data.domains.find((d) => d.id === project.domain_id)!;
   const contributions = read.data?.contributions || [];
   const commits = read.data?.commits || [];
+  const openIssues = read.data?.open_issues || [];
   const display = resolveDisplayProject(project);
   const canScoreProject = Boolean(
     user && (
@@ -335,6 +336,54 @@ export function ProjectDetails() {
               {project.tech_stack.map((tag) => <span key={tag}>{tag}</span>)}
             </div>
           </section>
+          {(project.source_type === 'mentor_personal' || openIssues.length > 0) && (
+            <section className='panel'>
+              <div className='panel-title'>
+                <h2>Open GitHub issues ({openIssues.length})</h2>
+                <Link to='/challenges' className='text-link'>All Challenges →</Link>
+              </div>
+              {openIssues.length > 0
+                ? (
+                  <div className='activity-list'>
+                    {openIssues.map((issue) => (
+                      <div className='activity-item' key={`detail-issue-${issue.number}`}>
+                        <span className='cp-problem-code'>#{issue.number}</span>
+                        <div className='activity-item-body'>
+                          <div className='activity-item-head'>
+                            {!preview && issue.html_url
+                              ? <External href={issue.html_url}>{issue.title}</External>
+                              : <strong>{issue.title}</strong>}
+                          </div>
+                          {issue.body_preview && (
+                            <p className='feedback-note'>{issue.body_preview}</p>
+                          )}
+                          {issue.labels.length > 0 && (
+                            <div className='challenge-issue-labels' style={{ marginTop: '6px' }}>
+                              {issue.labels.map((label) => (
+                                <span className='challenge-label' key={label}>{label}</span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                        {!preview && issue.html_url && (
+                          <External href={issue.html_url} className='button secondary small-button'>
+                            Solve
+                          </External>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )
+                : (
+                  <Empty title='No open issues found right now.'>
+                    <p>
+                      Check the GitHub repository issues page directly or explore other{' '}
+                      <Link to='/challenges' className='text-link'>Challenges</Link>.
+                    </p>
+                  </Empty>
+                )}
+            </section>
+          )}
           <section className='panel'>
             <div className='panel-title'>
               <h2>Blocks added to this world</h2>

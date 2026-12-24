@@ -52,6 +52,7 @@ import {
 const PUBLIC_RPCS = new Set([
   'get_home_summary',
   'list_projects',
+  'list_challenges',
   'get_project_details',
   'get_leaderboard',
   'get_contributor',
@@ -116,6 +117,18 @@ function verifyTestingCookie(config, passcode, tokenValue) {
   const a = Buffer.from(sig);
   const b = Buffer.from(expected);
   return a.length === b.length && timingSafeEqual(a, b);
+}
+
+function summarizeIssueBody(raw) {
+  const clean = String(raw || '')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/[*_`>|[\]]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (clean.length <= 220) return clean;
+  return `${clean.slice(0, 217).trim()}...`;
 }
 
 class BackendError extends Error {
@@ -636,9 +649,8 @@ export function createCampHandler({
       return { payload: result.value, cacheHeader: result.cache, isPrivate: false };
     }
 
-    if (name === 'list_projects') {
-      const normalized = normalizeProjectArgs(args);
-      const catalogResult = await cache.getOrLoad(
+    async function getProjectCatalog() {
+      return cache.getOrLoad(
         'catalog:projects',
         () =>
           loadPagedCatalog((page, pageSize) =>
@@ -652,6 +664,11 @@ export function createCampHandler({
           ),
         { ttlMs: catalogTtlMs, staleTtlMs: catalogStaleTtlMs, tags: ['public', 'projects'], force, waitUntil },
       );
+    }
+
+    if (name === 'list_projects') {
+      const normalized = normalizeProjectArgs(args);
+      const catalogResult = await getProjectCatalog();
 
       if (catalogResult.value?.complete) {
         return {
@@ -671,6 +688,109 @@ export function createCampHandler({
         { ttlMs: publicTtlMs, staleTtlMs: publicStaleTtlMs, tags: ['public', 'projects'], force, waitUntil },
       );
       return { payload: result.value, cacheHeader: result.cache, isPrivate: false };
+    }
+
+    if (name === 'list_challenges') {
+      const domainFilter = ['web-dev', 'cp-dsa', 'ai-ml'].includes(String(args.p_domain || ''))
+        ? String(args.p_domain)
+        : '';
+      const search = typeof args.p_search === 'string'
+        ? args.p_search.trim().slice(0, 120).toLowerCase()
+        : '';
+
+      const baseChallenges = await cache.getOrLoad(
+        `read:list_challenges:${domainFilter || 'all'}`,
+        async () => {
+          const catalogResult = await getProjectCatalog();
+          let allProjects = Array.isArray(catalogResult.value?.items) ? catalogResult.value.items : [];
+          if (!catalogResult.value?.complete || allProjects.length === 0) {
+            const fallback = await callRpc(
+              config,
+              'list_projects',
+              { p_domain: null, p_search: '', p_technology: null, p_page: 1, p_page_size: 50 },
+              null,
+              signal,
+            );
+            allProjects = Array.isArray(fallback?.items) ? fallback.items : allProjects;
+          }
+
+          const challengeProjects = allProjects
+            .filter((p) =>
+              p?.status === 'approved' &&
+              p?.source_type === 'mentor_personal' &&
+              (!domainFilter || p.domain_id === domainFilter)
+            )
+            .sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
+
+          return Promise.all(
+            challengeProjects.map(async (project) => {
+              const issueRes = await loadRepoGitHubItems({
+                kind: 'issues',
+                config,
+                owner: project.repo_owner,
+                repo: project.repo_name,
+                force,
+                signal,
+              });
+              const openIssues = Array.isArray(issueRes.items) ? issueRes.items : [];
+              const liveOpenCount = !issueRes.error ? openIssues.length : project.open_issues_count;
+              return {
+                project: {
+                  ...project,
+                  open_issues_count: liveOpenCount ?? project.open_issues_count ?? null,
+                },
+                open_issues: openIssues,
+                ...(issueRes.error ? { issues_error: issueRes.error } : {}),
+              };
+            }),
+          );
+        },
+        { ttlMs: 30_000, staleTtlMs: 90_000, tags: ['public', 'projects', 'challenges'], force, waitUntil },
+      );
+
+      const rawItems = Array.isArray(baseChallenges.value) ? baseChallenges.value : [];
+      const filtered = search
+        ? rawItems
+          .map((entry) => {
+            const p = entry.project;
+            const repoMatches = [
+              p.title,
+              p.description,
+              p.repo_owner,
+              p.repo_name,
+              p.help_needed,
+              Array.isArray(p.tech_stack) ? p.tech_stack.join(' ') : '',
+            ]
+              .filter(Boolean)
+              .join(' ')
+              .toLowerCase()
+              .includes(search);
+            const matchingIssues = (entry.open_issues || []).filter((issue) =>
+              `#${issue.number} ${issue.number} ${issue.title} ${issue.body_preview || ''} ${(issue.labels || []).join(' ')}`
+                .toLowerCase()
+                .includes(search)
+            );
+            if (!repoMatches && matchingIssues.length === 0) return null;
+            return {
+              ...entry,
+              open_issues: matchingIssues.length > 0 ? matchingIssues : entry.open_issues,
+            };
+          })
+          .filter(Boolean)
+        : rawItems;
+
+      const totalIssues = filtered.reduce(
+        (sum, entry) => sum + (Array.isArray(entry.open_issues) ? entry.open_issues.length : 0),
+        0,
+      );
+      return {
+        payload: {
+          items: filtered,
+          total_issues: totalIssues,
+        },
+        cacheHeader: baseChallenges.cache,
+        isPrivate: false,
+      };
     }
 
     if (name === 'get_leaderboard') {
@@ -720,26 +840,48 @@ export function createCampHandler({
       const key = `rpc:get_project_details:${args.p_project}:${page}:${pageSize}`;
       const normalized = { p_project: args.p_project, p_page: page, p_page_size: pageSize };
 
-      const attachCommits = async (payload) => {
+      const attachRepoDetails = async (payload) => {
         const project = payload?.project;
         if (!project?.repo_owner || !project?.repo_name) return payload;
         const commitKey = `repo:commits:${String(project.repo_owner).toLowerCase()}/${String(project.repo_name).toLowerCase()}`;
-        const commitRes = await cache.getOrLoad(
-          commitKey,
-          () =>
-            listRepoCommits({
+        const [commitRes, issueRes] = await Promise.all([
+          cache.getOrLoad(
+            commitKey,
+            () =>
+              listRepoCommits({
+                owner: project.repo_owner,
+                repo: project.repo_name,
+                token: tokenForRepo(config, project.repo_owner),
+                limit: 15,
+                fetchImpl,
+                signal,
+              }),
+            { ttlMs: 60_000, staleTtlMs: 120_000, tags: ['public', 'projects'], force, waitUntil },
+          ).catch(() => ({ value: [] })),
+          project.source_type === 'mentor_personal'
+            ? loadRepoGitHubItems({
+              kind: 'issues',
+              config,
               owner: project.repo_owner,
               repo: project.repo_name,
-              token: tokenForRepo(config, project.repo_owner),
-              limit: 15,
-              fetchImpl,
+              force,
               signal,
-            }),
-          { ttlMs: 60_000, staleTtlMs: 120_000, tags: ['public', 'projects'], force, waitUntil },
-        ).catch(() => ({ value: [] }));
+            }).catch(() => ({ items: [] }))
+            : Promise.resolve({ items: [] }),
+        ]);
+        const openIssues = Array.isArray(issueRes?.items) ? issueRes.items : [];
         return {
           ...payload,
           commits: Array.isArray(commitRes?.value) ? commitRes.value : [],
+          ...(project.source_type === 'mentor_personal'
+            ? {
+              open_issues: openIssues,
+              project: {
+                ...project,
+                open_issues_count: !issueRes?.error ? openIssues.length : project.open_issues_count,
+              },
+            }
+            : {}),
         };
       };
 
@@ -747,7 +889,7 @@ export function createCampHandler({
         const publicCached = !force ? cache.get(key) : { status: 'miss' };
         if (publicCached.status === 'fresh' && publicCached.value?.project) {
           return {
-            payload: await attachCommits(publicCached.value),
+            payload: await attachRepoDetails(publicCached.value),
             cacheHeader: 'HIT',
             isPrivate: false,
           };
@@ -760,13 +902,13 @@ export function createCampHandler({
             tags: ['public', 'projects'],
           });
           return {
-            payload: await attachCommits(data),
+            payload: await attachRepoDetails(data),
             cacheHeader: 'MISS',
             isPrivate: false,
           };
         }
         return {
-          payload: await attachCommits(data),
+          payload: await attachRepoDetails(data),
           cacheHeader: 'PRIVATE',
           isPrivate: true,
         };
@@ -778,7 +920,7 @@ export function createCampHandler({
         { ttlMs: publicTtlMs, staleTtlMs: publicStaleTtlMs, tags: ['public', 'projects'], force, waitUntil },
       );
       return {
-        payload: await attachCommits(result.value),
+        payload: await attachRepoDetails(result.value),
         cacheHeader: result.cache,
         isPrivate: false,
       };
@@ -906,6 +1048,8 @@ export function createCampHandler({
             created_at: issue.created_at,
             updated_at: issue.updated_at,
             user_login: issue.user?.login || '',
+            comments: Number(issue.comments ?? 0),
+            body_preview: summarizeIssueBody(issue.body),
             labels: (Array.isArray(issue.labels) ? issue.labels : [])
               .map((l) => (typeof l === 'string' ? l : l?.name || ''))
               .filter(Boolean),

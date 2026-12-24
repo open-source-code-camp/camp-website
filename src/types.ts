@@ -337,6 +337,20 @@ export interface GitHubRepoOpenIssue {
   title: string;
   html_url: string;
   labels: string[];
+  body_preview?: string;
+  comments?: number;
+  created_at?: string;
+  updated_at?: string;
+  user_login?: string;
+}
+export interface ChallengeProjectItem {
+  project: Project;
+  open_issues: GitHubRepoOpenIssue[];
+  issues_error?: string;
+}
+export interface ChallengesResult {
+  items: ChallengeProjectItem[];
+  total_issues: number;
 }
 export interface InspectedRepoDetails {
   repo_url: string;
@@ -437,6 +451,7 @@ export interface ProjectDetailsResult {
   project: Project | null;
   contributions: Activity[];
   commits?: ProjectCommit[];
+  open_issues?: GitHubRepoOpenIssue[];
   total: number;
   page: number;
   page_size: number;
@@ -816,6 +831,7 @@ export interface CpImportedProblem {
 export interface ReadResults {
   get_home_summary: HomeSummary;
   list_projects: PageResult<Project>;
+  list_challenges: ChallengesResult;
   get_project_details: ProjectDetailsResult;
   get_leaderboard: LeaderboardResult;
   get_contributor: ContributorResult;

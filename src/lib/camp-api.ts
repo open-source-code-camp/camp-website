@@ -29,6 +29,7 @@ export class CampApiError extends Error {
 const PUBLIC_READS = new Set<keyof ReadResults>([
   'get_home_summary',
   'list_projects',
+  'list_challenges',
   'get_project_details',
   'get_leaderboard',
   'get_contributor',

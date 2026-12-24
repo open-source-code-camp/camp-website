@@ -11,6 +11,104 @@ export const emptySync: SyncHealth = {
   metadata_pending_projects: 0,
   metadata_failed_projects: 0,
 };
+
+function fallbackPreviewChallengeProject() {
+  return {
+    id: 'medbrief',
+    title: 'MedBrief',
+    domain_id: 'ai-ml' as const,
+    description:
+      'Maternal health platform connecting expectant mothers and clinicians: pre-visit check-ins, OCR-powered lab report extraction, trend charts, and triage workflows.',
+    tech_stack: ['React', 'Express', 'Supabase', 'PaddleOCR'],
+    help_needed: 'Pick any open issue and submit a clean pull request targeting master.',
+    owner_id: 'demo-user-4',
+    github_repo_id: 809001,
+    github_owner_id: 900004,
+    repo_owner: 'Jayant-Chaudhary',
+    repo_name: 'medBrief',
+    repo_url: 'https://github.com/Jayant-Chaudhary/medBrief',
+    deployment_url: 'https://health-on-project.vercel.app',
+    thumbnail_url: '',
+    source_type: 'mentor_personal' as const,
+    mentor_id: 'demo-user-4',
+    status: 'approved' as const,
+    created_at: '2026-11-30T10:00:00Z',
+    approved_at: '2026-11-30T10:00:00Z',
+    last_synced_at: null,
+    last_sync_error: null,
+    stars_count: 2,
+    open_issues_count: 4,
+    has_issues: true,
+    metadata_synced_at: null,
+    metadata_sync_error: null,
+    owner_username: 'camp-mentor',
+    owner_display_name: 'Camp Mentor',
+    owner_avatar_url: '',
+    mentor_username: 'camp-mentor',
+    mentor_display_name: 'Camp Mentor',
+    mentor_avatar_url: '',
+    merged_prs: 0,
+    contributors_count: 0,
+  };
+}
+
+function previewChallengeIssuesFor(p: { repo_name: string; repo_url: string; repo_owner: string; title: string; help_needed: string; created_at: string }) {
+  if (p.repo_name.toLowerCase() === 'medbrief') {
+    return [
+      {
+        number: 8,
+        title: '[Feature Parity] Bring the Patient Web App up to parity with the Android Mobile App',
+        html_url: `${p.repo_url}/issues/8`,
+        labels: ['enhancement', 'help wanted'],
+        body_preview:
+          'Align patient web pages with Android features across check-ins, anonymous community, audio recording, and lab previews.',
+        user_login: p.repo_owner,
+        created_at: p.created_at,
+      },
+      {
+        number: 7,
+        title: '[Feature Proposal] Add new privacy-safe features to the Community section',
+        html_url: `${p.repo_url}/issues/7`,
+        labels: ['enhancement', 'help wanted', 'good first issue'],
+        body_preview:
+          'Propose and build privacy-safe, maternal-health-friendly features in the anonymous community feed without diagnostic claims.',
+        user_login: p.repo_owner,
+        created_at: p.created_at,
+      },
+      {
+        number: 6,
+        title: '[Performance] Optimize Community loading speed and smooth out UI interactions',
+        html_url: `${p.repo_url}/issues/6`,
+        labels: ['enhancement', 'help wanted'],
+        body_preview:
+          'Profile and cut latency across community database queries and feed transitions without weakening identity isolation.',
+        user_login: p.repo_owner,
+        created_at: p.created_at,
+      },
+      {
+        number: 5,
+        title: '[Bug] In-app assistant automation loses track of workflow state and current step',
+        html_url: `${p.repo_url}/issues/5`,
+        labels: ['bug', 'help wanted'],
+        body_preview:
+          'Preserve structured step state across rounds, retries, and navigation so in-app assistant workflows resume accurately.',
+        user_login: p.repo_owner,
+        created_at: p.created_at,
+      },
+    ];
+  }
+  return [
+    {
+      number: 1,
+      title: 'Add starter documentation & tests',
+      html_url: `${p.repo_url}/issues/1`,
+      labels: ['good first issue'],
+      body_preview: p.help_needed || 'Pick up this issue, open a pull request, and link Closes #1.',
+      user_login: p.repo_owner,
+      created_at: p.created_at,
+    },
+  ];
+}
 export function previewRead<N extends keyof ReadResults>(
   name: N,
   args: Record<string, unknown>,
@@ -129,12 +227,66 @@ export function previewRead<N extends keyof ReadResults>(
       };
       break;
     }
+    case 'list_challenges': {
+      const domainFilter = ['web-dev', 'cp-dsa', 'ai-ml'].includes(String(args.p_domain || ''))
+        ? String(args.p_domain)
+        : '';
+      const search = typeof args.p_search === 'string'
+        ? args.p_search.trim().toLowerCase()
+        : '';
+      const rawPersonal = projects.filter(
+        (p) => p.status === 'approved' && p.source_type === 'mentor_personal',
+      );
+      const challengePool = rawPersonal.length > 0 ? rawPersonal : [fallbackPreviewChallengeProject()];
+
+      const challengeItems = challengePool
+        .filter((p) => !domainFilter || p.domain_id === domainFilter)
+        .sort((a, b) => b.created_at.localeCompare(a.created_at) || a.id.localeCompare(b.id))
+        .map((project) => {
+          const open_issues = previewChallengeIssuesFor(project);
+          return {
+            project: {
+              ...project,
+              open_issues_count: open_issues.length,
+            },
+            open_issues,
+          };
+        });
+
+      const filtered = search
+        ? challengeItems
+          .map((entry) => {
+            const p = entry.project;
+            const repoMatches = `${p.title} ${p.description} ${p.repo_owner} ${p.repo_name} ${p.tech_stack.join(' ')} ${p.help_needed}`
+              .toLowerCase()
+              .includes(search);
+            const matchingIssues = entry.open_issues.filter((issue) =>
+              `#${issue.number} ${issue.number} ${issue.title} ${issue.body_preview || ''} ${issue.labels.join(' ')}`
+                .toLowerCase()
+                .includes(search)
+            );
+            if (!repoMatches && matchingIssues.length === 0) return null;
+            return {
+              ...entry,
+              open_issues: matchingIssues.length > 0 ? matchingIssues : entry.open_issues,
+            };
+          })
+          .filter((item): item is NonNullable<typeof item> => item !== null)
+        : challengeItems;
+
+      result = {
+        items: filtered,
+        total_issues: filtered.reduce((sum, entry) => sum + entry.open_issues.length, 0),
+      };
+      break;
+    }
     case 'get_project_details': {
-      const p = projects.find((p) =>
+      const found = projects.find((p) =>
         p.id === args.p_project &&
         (p.status === 'approved' || p.owner_id === user?.id || role === 'admin' ||
           data.mentors.some((m) => m.user_id === user?.id && m.domain_id === p.domain_id))
       );
+      const p = found ?? (args.p_project === 'medbrief' ? fallbackPreviewChallengeProject() : undefined);
       const activity = paged(
         eligible.filter((c) => c.project_id === p?.id).sort((a, b) =>
           b.merged_at.localeCompare(a.merged_at)
@@ -162,10 +314,14 @@ export function previewRead<N extends keyof ReadResults>(
           })),
         ]
         : [];
+      const open_issues = p && p.source_type === 'mentor_personal'
+        ? previewChallengeIssuesFor(p)
+        : undefined;
       result = {
         project: p ?? null,
         contributions: activity.items,
         commits,
+        ...(open_issues ? { open_issues } : {}),
         total: activity.total,
         page,
         page_size: size,

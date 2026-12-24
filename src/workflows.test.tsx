@@ -867,4 +867,35 @@ describe('camp preview workflows', () => {
     expect(screen.getByRole('columnheader', { name: 'Space' })).toBeTruthy();
     expect(screen.getByRole('columnheader', { name: 'Structure' })).toBeTruthy();
   });
+
+  it('displays mentor challenge repositories and their open issues on the Challenges tab', () => {
+    render(<App />);
+    fireEvent.click(screen.getByRole('link', { name: 'Challenges' }));
+
+    expect(screen.getByRole('heading', { name: 'Weekly Challenges & Open Issues.' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'MedBrief' })).toBeTruthy();
+    expect(screen.getByText('#5')).toBeTruthy();
+    expect(
+      screen.getByText('[Bug] In-app assistant automation loses track of workflow state and current step'),
+    ).toBeTruthy();
+    expect(
+      screen.getByText('[Performance] Optimize Community loading speed and smooth out UI interactions'),
+    ).toBeTruthy();
+
+    // Filter down to a specific issue inside MedBrief
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search challenge projects and issues' }), {
+      target: { value: 'assistant' },
+    });
+    expect(
+      screen.getByText('[Bug] In-app assistant automation loses track of workflow state and current step'),
+    ).toBeTruthy();
+    expect(
+      screen.queryByText('[Performance] Optimize Community loading speed and smooth out UI interactions'),
+    ).toBeNull();
+
+    // Clear search and click into MedBrief ProjectDetails, which also surfaces open issues
+    fireEvent.click(screen.getByRole('button', { name: 'Clear challenge search' }));
+    fireEvent.click(screen.getByRole('link', { name: 'MedBrief' }));
+    expect(screen.getByRole('heading', { name: /Open GitHub issues/ })).toBeTruthy();
+  });
 });

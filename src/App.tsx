@@ -5,6 +5,7 @@ import { CampProvider } from './context/CampContext';
 import { Layout } from './components/Layout';
 import { CampMark, Empty, Loading } from './components/UI';
 import { Home } from './pages/Home';
+import { Challenges } from './pages/Challenges';
 import { ProjectDetails, Projects } from './pages/Projects';
 import { Contributor, Leaderboard } from './pages/Community';
 import { Guide } from './pages/Guide';
@@ -284,6 +285,7 @@ export default function App() {
               <Route index element={<Home />} />
               <Route path='projects' element={<Projects />} />
               <Route path='projects/:id' element={<ProjectDetails />} />
+              <Route path='challenges' element={<Challenges />} />
               <Route path='cp-dsa' element={<CpArena />} />
               <Route path='cp-dsa/:problemId' element={<CpProblemPage />} />
               <Route path='guide' element={<Guide />} />
