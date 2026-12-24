@@ -684,7 +684,7 @@ describe('camp preview workflows', () => {
     );
     expect(within(adminSectionAgain).queryByText('Round 2 Problem Statement Live')).toBeNull();
   });
-  it('supports CP & DSA Coding Arena problem list, new-tab solve view, private solution + screenshot submission, 3-criteria marking, and standings', async () => {
+  it('supports CP & DSA Coding Arena auto-judged correctness, simplified submission, editorials, and 40-mark evaluation', async () => {
     localStorage.setItem('oscc-guide-first-visit-seen', '1');
     window.history.replaceState({}, '', '/cp-dsa');
     const firstRender = render(<App />);
@@ -705,10 +705,10 @@ describe('camp preview workflows', () => {
     expect(screen.getByText('Convex Hull Parcel Scheduler')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'All weeks' }));
     fireEvent.change(screen.getByRole('searchbox', { name: 'Search problems' }), {
-      target: { value: 'Relay Graph' },
+      target: { value: 'Divisor Check' },
     });
     expect(screen.queryByText('Balanced Segment Windows')).toBeNull();
-    expect(screen.getByText('Minimum Toll Relay Graph')).toBeTruthy();
+    expect(screen.getByText('Digit Sum & Divisor Check')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
     expect(screen.getByText('Balanced Segment Windows')).toBeTruthy();
 
@@ -717,43 +717,52 @@ describe('camp preview workflows', () => {
     expect(within(initialStandings).getByRole('link', { name: /pine-plays/ })).toBeTruthy();
     expect(within(initialStandings).queryByRole('link', { name: /camp-mentor/ })).toBeNull();
 
-    // Open the dedicated solve page (/cp-dsa/cp-prob-1 as opened in a new tab), sign in, and submit solution
+    // Open the dedicated solve page (/cp-dsa/cp-prob-1 as opened in a new tab), test collapsible sidebar, Editorial & Resources, run samples & submit
     firstRender.unmount();
     window.history.replaceState({}, '', '/cp-dsa/cp-prob-1');
     render(<App />);
     expect(screen.getByRole('heading', { name: 'Balanced Segment Windows' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse problem to sidebar' }));
+    expect(screen.getByLabelText('Collapsed problem statement sidebar')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Expand problem statement' }));
+    expect(screen.getByRole('heading', { name: 'Balanced Segment Windows' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('tab', { name: /Editorial & Resources/ }));
+    expect(screen.getByText(/Week 1 Walkthrough/)).toBeTruthy();
+    expect(screen.getByText(/Maintain a two-pointer window/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('tab', { name: /Problem statement/ }));
+
     fireEvent.click(screen.getByRole('button', { name: 'Explore preview workspace' }));
 
+    // Submission UI no longer asks for heavy Program output or Additional screenshots
+    expect(screen.queryByLabelText('Program / sample output')).toBeNull();
+    expect(screen.queryByLabelText(/Upload screenshot/i)).toBeNull();
+    expect(screen.queryByLabelText('Google Drive screenshot URL')).toBeNull();
+
     fireEvent.change(screen.getByLabelText('Programming language'), { target: { value: 'python' } });
+    expect(screen.getByText('solution.py')).toBeTruthy();
+    expect((screen.getByLabelText('Source code') as HTMLTextAreaElement).value).toContain('def solve()');
     fireEvent.change(screen.getByLabelText('Claimed Time Complexity'), { target: { value: 'O(n)' } });
     fireEvent.change(screen.getByLabelText('Claimed Space Complexity'), { target: { value: 'O(k)' } });
     fireEvent.change(screen.getByLabelText('Source code'), {
       target: { value: 'def solve(arr, k):\n    return 4, 3, 6\nprint(*solve([1,2], 2))' },
     });
-    fireEvent.change(screen.getByLabelText('Program / sample output'), { target: { value: '4 3 6' } });
-    fireEvent.change(screen.getByLabelText('Approach & additional requirements notes'), {
-      target: { value: 'Sliding window keeping distinct count <= k with edge case tests.' },
+    fireEvent.change(screen.getByLabelText('Approach notes (optional)'), {
+      target: { value: 'Sliding window keeping distinct count <= k.' },
     });
 
-    const fileInput = screen.getByLabelText(/Upload screenshot/i) as HTMLInputElement;
-    const pngFile = new File(['png-binary-content'], 'dryrun.png', { type: 'image/png' });
-    fireEvent.change(fileInput, { target: { files: [pngFile] } });
+    fireEvent.click(screen.getByRole('button', { name: 'Run sample tests' }));
     await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Preview screenshot 1' })).toBeTruthy()
+      expect(screen.getByText(/Sample #1 · Passed/)).toBeTruthy()
     );
-
-    fireEvent.change(screen.getByLabelText('Google Drive screenshot URL'), {
-      target: { value: 'https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQr/view' },
-    });
-    fireEvent.click(screen.getByRole('button', { name: 'Add Drive link' }));
-    expect(screen.getByRole('button', { name: 'Preview screenshot 2' })).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Submit solution' }));
     await waitFor(() =>
       expect(screen.getByText('Submitted · Awaiting review')).toBeTruthy()
     );
+    expect(screen.getByText('Auto correctness: 10 / 10')).toBeTruthy();
 
-    // Switch to Mentor view, visit My camp, and jump via CP & DSA Studio button
+    // Switch to Mentor view, visit My camp, and jump via CP & DSA Studio button into Problem Bank -> Create Problem
     fireEvent.change(screen.getByRole('combobox', { name: 'View as' }), {
       target: { value: 'mentor' },
     });
@@ -761,10 +770,16 @@ describe('camp preview workflows', () => {
     fireEvent.click(screen.getByRole('link', { name: 'Open CP & DSA Studio' }));
 
     await waitFor(() =>
+      expect(screen.getByRole('heading', { name: /Published & draft problems/ })).toBeTruthy()
+    );
+    fireEvent.click(screen.getByRole('tab', { name: '+ Create Problem' }));
+    await waitFor(() =>
       expect(screen.getByRole('heading', { name: 'Create coding problem' })).toBeTruthy()
     );
+    // Week 1 defaults to easy difficulty cleanly
+    expect((screen.getByLabelText('Difficulty') as HTMLSelectElement).value).toBe('easy');
 
-    // Fetch & pre-fill from LeetCode #1, then customize and publish a coding problem
+    // Fetch & pre-fill from LeetCode #1, select Basic Math topic preset, and publish a coding problem
     fireEvent.change(screen.getByLabelText('Problem # / code / URL'), { target: { value: '1' } });
     fireEvent.click(screen.getByRole('button', { name: 'Fetch statement' }));
     await waitFor(() =>
@@ -772,22 +787,36 @@ describe('camp preview workflows', () => {
     );
     expect((screen.getByLabelText('Problem code') as HTMLInputElement).value).toBe('LC-1');
 
-    // Publish a new coding problem
     fireEvent.change(screen.getByLabelText('Week'), { target: { value: '1' } });
     fireEvent.change(screen.getByLabelText('Problem code'), { target: { value: 'W1-C' } });
-    fireEvent.change(screen.getByLabelText('Difficulty'), { target: { value: 'medium' } });
     fireEvent.change(screen.getByLabelText('Problem title'), {
-      target: { value: 'Prefix Parity Queries' },
+      target: { value: 'Array Even Pair Count' },
     });
+    fireEvent.click(screen.getByRole('button', { name: 'Basic Math' }));
     fireEvent.change(screen.getByLabelText('Problem statement'), {
-      target: { value: 'Answer range parity queries over a binary array under updates.' },
+      target: { value: 'Count pairs of array elements whose sum is even.' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Publish problem' }));
     await waitFor(() =>
-      expect(screen.getByText('Prefix Parity Queries')).toBeTruthy()
+      expect(screen.getByText('Array Even Pair Count')).toBeTruthy()
     );
 
-    // Open Evaluator tab, filter by Week 1 + search, and grade @you across Time (10), Space (9), Structure (10) = 29/30
+    // Publish a weekly editorial Google Doc inside Editorial and Resources
+    fireEvent.click(screen.getByRole('tab', { name: /Editorial and Resources/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Share PDF \/ Doc/ }));
+    fireEvent.change(screen.getByLabelText('Resource type'), { target: { value: 'doc' } });
+    fireEvent.change(screen.getByLabelText('Title'), {
+      target: { value: 'Week 1 Complexity Proofs Doc' },
+    });
+    fireEvent.change(screen.getByLabelText('PDF or Google Docs URL (https://)'), {
+      target: { value: 'https://docs.google.com/document/d/1AbCdEfGhIjKlMnOpQr/edit' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Publish editorial PDF / Doc' }));
+    await waitFor(() =>
+      expect(screen.getByText('Week 1 Complexity Proofs Doc')).toBeTruthy()
+    );
+
+    // Open Evaluator tab, filter by Week 1 + search, and grade @you with pre-filled Correctness (10) + Time (10) + Space (9) + Structure (10) = 39/40
     fireEvent.click(screen.getByRole('tab', { name: /Evaluator/ }));
     expect(screen.getByRole('heading', { name: /Submission evaluation queue/ })).toBeTruthy();
 
@@ -800,10 +829,10 @@ describe('camp preview workflows', () => {
     expect(screen.getByRole('button', { name: 'Evaluate W1-A for @you' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: /@sprout-dev/ })).toBeNull();
 
-    // Open @you's row from the Submission evaluation queue list and grade across Time (10), Space (9), Structure (10) = 29/30
     fireEvent.click(screen.getByRole('button', { name: 'Evaluate W1-A for @you' }));
     const reviewDialog = screen.getByRole('dialog');
 
+    expect((within(reviewDialog).getByLabelText('Correctness (0–10)') as HTMLSelectElement).value).toBe('10');
     fireEvent.change(within(reviewDialog).getByLabelText('Time Complexity (0–10)'), {
       target: { value: '10' },
     });
@@ -814,25 +843,26 @@ describe('camp preview workflows', () => {
       target: { value: '10' },
     });
     fireEvent.change(within(reviewDialog).getByLabelText('Mentor feedback'), {
-      target: { value: 'Optimal O(n) window and clean dry-run proof.' },
+      target: { value: 'Optimal O(n) window and clean structure.' },
     });
     fireEvent.click(within(reviewDialog).getByRole('button', { name: 'Save evaluation' }));
 
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    expect(screen.getByRole('status').textContent).toContain('Saved evaluation (29/30) for @you');
+    expect(screen.getByRole('status').textContent).toContain('Saved evaluation (39/40) for @you');
 
-    // Verify Standings tab ranks @you #1 with 29/30 above @pine-plays (26) and excludes mentors
+    // Verify Standings tab ranks @you #1 with 39/40 above @pine-plays (36) and excludes mentors
     fireEvent.click(screen.getByRole('tab', { name: /Standings/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
     fireEvent.click(screen.getByRole('button', { name: 'All weeks' }));
     const updatedStandings = screen.getByRole('table');
     expect(within(updatedStandings).getByRole('link', { name: /you/ })).toBeTruthy();
-    expect(within(updatedStandings).getAllByText('29').length).toBeGreaterThanOrEqual(2);
+    expect(within(updatedStandings).getAllByText('39').length).toBeGreaterThanOrEqual(2);
     expect(within(updatedStandings).queryByRole('link', { name: /camp-mentor/ })).toBeNull();
 
-    // Verify /leaderboard?domain=cp-dsa shows CP & DSA rubric columns cleanly
+    // Verify /leaderboard?domain=cp-dsa shows 40-mark CP & DSA rubric columns cleanly
     fireEvent.click(screen.getByRole('link', { name: 'Camp Leaderboard' }));
-    expect(screen.getByRole('columnheader', { name: 'Total Marks' })).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: 'Correctness' })).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: 'Avg / 40' })).toBeTruthy();
     expect(screen.getByRole('columnheader', { name: 'Time' })).toBeTruthy();
     expect(screen.getByRole('columnheader', { name: 'Space' })).toBeTruthy();
     expect(screen.getByRole('columnheader', { name: 'Structure' })).toBeTruthy();
